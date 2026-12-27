@@ -118,24 +118,30 @@ def _card_container(
     accent_left: str | None = None,
     gradient: ft.LinearGradient | None = None,
 ) -> ft.Container:
-    """Wrap content in a dark minimalist surface card with optional left accent stripe or gradient."""
-    if accent_left:
-        border = ft.Border(
-            left=ft.BorderSide(3, accent_left),
-            top=ft.BorderSide(1, border_color),
-            right=ft.BorderSide(1, border_color),
-            bottom=ft.BorderSide(1, border_color),
+    """Wrap content in a dark minimalist surface card with uniform rounded border and optional accent bar."""
+    inner_content: ft.Control = (
+        ft.Column(
+            controls=[
+                ft.Container(
+                    height=3,
+                    bgcolor=accent_left,
+                    border_radius=2,
+                ),
+                content,
+            ],
+            spacing=10,
         )
-    else:
-        border = ft.Border.all(1, border_color)
+        if accent_left
+        else content
+    )
 
     return ft.Container(
-        content=content,
+        content=inner_content,
         bgcolor=None if gradient else bgcolor,
         gradient=gradient,
         padding=ft.Padding.all(padding),
         border_radius=12,
-        border=border,
+        border=ft.Border.all(1, border_color),
         shadow=ft.BoxShadow(
             spread_radius=0,
             blur_radius=14,
@@ -228,7 +234,6 @@ def _hero_banner(
             controls=row_controls,
             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            wrap=True,
         ),
         border_color=BORDER_SUBTLE,
         accent_left=accent,
@@ -316,7 +321,7 @@ class DialecticOSApp:
         self.critique_energy_dropdown = ft.Dropdown(
             label="Current Energy",
             value=default_energy,
-            width=175,
+            width=215,
             options=[
                 ft.DropdownOption(key="high", text="High (100% Cap)"),
                 ft.DropdownOption(key="medium", text="Medium (Nominal)"),
@@ -704,6 +709,11 @@ class DialecticOSApp:
                                 controls=[
                                     self.host_input,
                                     self.model_input,
+                                ],
+                                spacing=10,
+                            ),
+                            ft.Row(
+                                controls=[
                                     ft.FilledButton(
                                         content="Save Endpoint",
                                         icon=ft.Icons.SAVE,
@@ -1068,7 +1078,7 @@ class DialecticOSApp:
                         ),
                         ft.Container(
                             height=bar_h,
-                            border_radius=ft.BorderRadius(top_left=6, top_right=6, bottom_left=2, bottom_right=2),
+                            border_radius=ft.BorderRadius.only(top_left=6, top_right=6, bottom_left=2, bottom_right=2),
                             gradient=ft.LinearGradient(
                                 colors=[bar_color, BG_HERO_END],
                                 begin=ft.Alignment.TOP_CENTER,
@@ -1234,7 +1244,6 @@ class DialecticOSApp:
                                 on_click=self.save_daily_telemetry,
                             ),
                         ],
-                        wrap=True,
                         spacing=12,
                     ),
                 ],
@@ -1391,7 +1400,7 @@ class DialecticOSApp:
             ft.Column(
                 controls=[
                     ft.Text("Forge Custom High-Composure Protocol", size=15, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
-                    ft.Row(controls=[self.new_habit_title, self.new_habit_category], wrap=True, spacing=10),
+                    ft.Row(controls=[self.new_habit_title, self.new_habit_category], spacing=10),
                     ft.Row(controls=[self.new_habit_protocol]),
                     ft.Row(
                         controls=[
@@ -1404,7 +1413,6 @@ class DialecticOSApp:
                                 on_click=self.handle_add_habit,
                             ),
                         ],
-                        wrap=True,
                         spacing=10,
                     ),
                 ],
@@ -1559,31 +1567,24 @@ class DialecticOSApp:
             card = _card_container(
                 ft.Column(
                     controls=[
+                        ft.Text(
+                            f"#{node['order_index']:02d}  {node['title']}",
+                            size=15,
+                            weight=ft.FontWeight.BOLD,
+                            color=TEXT_PRIMARY,
+                        ),
                         ft.Row(
                             controls=[
-                                ft.Text(
-                                    f"#{node['order_index']:02d}  {node['title']}",
-                                    size=15,
-                                    weight=ft.FontWeight.BOLD,
-                                    color=TEXT_PRIMARY,
-                                    expand=True,
-                                ),
-                                ft.Row(
-                                    controls=[
-                                        _badge(str(node["track"]), ACCENT_CYAN),
-                                        _badge(st.replace("_", " ").upper(), accent),
-                                        ft.OutlinedButton(
-                                            content=f"Set {nxt.replace('_', ' ').title()}",
-                                            on_click=lambda _, target_id=nid, target_st=nxt: self.cycle_roadmap_status(
-                                                target_id, target_st
-                                            ),
-                                        ),
-                                    ],
-                                    spacing=6,
-                                    wrap=True,
+                                _badge(str(node["track"]), ACCENT_CYAN),
+                                _badge(st.replace("_", " ").upper(), accent),
+                                ft.OutlinedButton(
+                                    content=f"Set {nxt.replace('_', ' ').title()}",
+                                    on_click=lambda _, target_id=nid, target_st=nxt: self.cycle_roadmap_status(
+                                        target_id, target_st
+                                    ),
                                 ),
                             ],
-                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                            spacing=6,
                             wrap=True,
                         ),
                         ft.ResponsiveRow(controls=[pros_box, cons_box], spacing=8, run_spacing=8),
