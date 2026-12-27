@@ -1,0 +1,66 @@
+[project]
+name = "dialectic-os"
+version = "1.0.0"
+description = "Schema-constrained anti-sycophancy dialectic engine with energy-gated self-critique"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "DIALECTIC OS Contributors" }
+]
+dependencies = [
+    "flet>=0.28.3",
+    "pydantic>=2.10,<3.0",
+]
+
+[dependency-groups]
+dev = [
+    "flet-cli>=1.2.1",
+    "flet-desktop>=1.2.1",
+    "pytest>=8.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.flet]
+org = "org.dialecticos"
+product = "DIALECTIC OS"
+company = "DIALECTIC OS Lab"
+copyright = "Copyright (C) 2026 DIALECTIC OS Contributors"
+build_number = 1
+desktop_flavor = "light"
+
+[tool.flet.app]
+path = "."
+module = "main"
+exclude = [
+    ".venv",
+    ".git",
+    ".pytest_cache",
+    "__pycache__",
+    "tests",
+    "paper",
+    "eval",
+    "upload",
+    "*.db",
+    "*.zip",
+]
+
+[tool.flet.splash]
+color = "#0B0E14"
+dark_color = "#0B0E14"
+android = true
+ios = true
+web = true
+
+[tool.flet.android]
+adaptive_icon_background = "#0B0E14"
+split_per_abi = false
+
+[tool.flet.android.permission]
+"android.permission.INTERNET" = true
+"android.permission.ACCESS_NETWORK_STATE" = true
+
+[tool.flet.linux]
+categories = ["Development", "Education", "Science", "Utility"]

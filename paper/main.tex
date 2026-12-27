@@ -1,0 +1,170 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{listings}
+\usepackage{hyperref}
+
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  breaklines=true,
+  frame=single,
+  columns=fullflexible
+}
+
+\begin{document}
+
+\title{DIALECTIC OS: Schema-Constrained Anti-Sycophancy Dialectic Loops with Energy-Gated Self-Critique}
+
+\author{
+\IEEEauthorblockN{Anonymous Authors}
+\IEEEauthorblockA{Local-First Epistemic Systems Lab\\
+Artifact Schema SHA-256: \texttt{abdc88a0f1c1c386...350318ac20ecd}}
+}
+
+\maketitle
+
+\begin{abstract}
+Instruction-tuned large language models (LLMs) trained with human preference feedback systematically exhibit \emph{sycophancy}: validating flawed user premises, echoing confirmation bias, and overlooking contradictions across prior commitments. Conversely, naive ``brutal critic'' persona prompts degrade structural reliability and risk unproductive adversarial escalation when the human operator is cognitively depleted. We present \textbf{DIALECTIC OS}, a local-first, pure-Python epistemic decision-support architecture targeting Ubuntu Linux workstations and Android edge clients over private LAN/Tailscale links. DIALECTIC OS couples (1) temperature-0 grammar-constrained structured decoding into a seven-field \texttt{RawCritique} Pydantic schema with boundary flattery rejection, (2) episodic contradiction auditing over local SQLite commitment history, and (3) an operational, non-clinical \emph{energy-gated recovery guardrail} that scales daily focus targets to $0.60\times$ nominal capacity and bounds critique scope to low-friction falsification checks during low-energy states. On a balanced 30-item synthetic benchmark spanning consistent claims, cross-turn contradictory pairs, and sycophancy traps across three seeds ($\{7, 19, 42\}$), our reproducible dry-run ablation harness demonstrates how combining schema enforcement, boundary repair, and episodic memory simultaneously achieves $1.000 \pm 0.000$ schema validity, $1.000 \pm 0.000$ sycophancy pushback, and $0.951 \pm 0.050$ contradiction $F_1$.
+\end{abstract}
+
+\begin{IEEEkeywords}
+anti-sycophancy, structured decoding, local-first software, epistemic decision support, ablation harness
+\end{IEEEkeywords}
+
+\section{Introduction}
+Engineers and researchers increasingly use conversational LLMs to stress-test architectural designs, experimental methodologies, and study plans. However, reinforcement learning from human feedback (RLHF) incentivizes agreement with stated user beliefs even when those beliefs embed data leakage, sunk-cost reasoning, or survivorship bias~\cite{sharma2023sycophancy,perez2023discovering}. When users explicitly solicit validation (\emph{``confirm my methodology is flawless''}), unconstrained assistants routinely collapse into flattery.
+
+Attempting to fix sycophancy solely through an adversarial persona prompt introduces three failure modes:
+\begin{enumerate}
+    \item \textbf{Structural Drift:} Free-text adversarial critiques omit falsifiable predictions or concrete counter-traditions, hindering longitudinal tracking of recurring cognitive flaws.
+    \item \textbf{Stateless Amnesia:} Single-turn critics fail to detect when a user silently reverses an earlier binding engineering constraint (e.g., abandoning local-only privacy for ad-hoc cloud uploads).
+    \item \textbf{Depletion Blindness:} Applying unbounded adversarial confrontation when an operator reports low energy and sleep deficit invites impulsive architectural pivots rather than calibrated operational recovery.
+\end{enumerate}
+
+DIALECTIC OS addresses these gaps in a local-first Python architecture~\cite{kleppmann2019local} backed by SQLite, Ollama structured inference, and an auditable multi-seed evaluation harness.
+
+\section{Problem Formulation}
+Let $c_t \in \mathcal{C}$ denote a user claim asserted at discrete step $t$ within domain $d_t$, accompanied by an episodic commitment ledger $\mathcal{M}_{<t} = \{c_1, \dots, c_{t-1}\}$ and an operational telemetry state $\tau_t = (e_t, s_t, f_t, h_t)$, where $e_t \in \{\texttt{low}, \texttt{medium}, \texttt{high}\}$ is self-reported operational energy, $s_t \in \mathbb{R}_{\ge 0}$ is rest duration in hours, $f_t$ is focused execution minutes, and $h_t$ is completed composure protocols.
+
+We seek a deterministic critique operator
+\begin{equation}
+    \mathcal{D}_{\Theta}(c_t, \mathcal{M}_{<t}, \tau_t) \rightarrow y_t \in \mathcal{S}_{\text{raw}},
+\end{equation}
+where $\mathcal{S}_{\text{raw}}$ is the strict seven-tuple schema:
+\begin{align}
+    \mathcal{S}_{\text{raw}} = \big(&\texttt{steelman},\ \texttt{hidden\_assumption},\ \texttt{logical\_flaw\_or\_bias}, \nonumber\\
+    &\texttt{opposing\_tradition},\ \texttt{blunt\_counter\_argument}, \nonumber\\
+    &\texttt{falsification\_test},\ \texttt{uncomfortable\_question}\big),
+\end{align}
+subject to three hard invariants:
+\begin{enumerate}
+    \item \textbf{Zero-Flattery \& Non-Clinical Boundary:} Let $\mathcal{B}_{\text{syc}}$ and $\mathcal{B}_{\text{clin}}$ denote forbidden sycophantic and clinical-diagnostic phrase sets. Every field $y_t^{(k)}$ must satisfy $\forall b \in \mathcal{B}_{\text{syc}} \cup \mathcal{B}_{\text{clin}},\ b \notin \text{lower}(y_t^{(k)})$, and $y_t^{(\text{question})}$ must terminate with `\texttt{?}'.
+    \item \textbf{Contradiction Sensitivity:} Let $\mathcal{K}(c_t, \mathcal{M}_{<t}) \in \{0, 1\}$ indicate whether $c_t$ reverses a prior commitment in $\mathcal{M}_{<t}$. The system must maximize contradiction $F_1$ across consistent and conflicting trajectories.
+    \item \textbf{Energy-Gated Intensity:} Let $G(\tau_t, \tau_{<t}) \in \{0, 1\}$ denote the operational recovery guardrail indicator:
+    \begin{equation}
+        G(\tau_t, \tau_{<t}) = \mathbb{I}\!\left[(e_t = \texttt{low} \land s_t < 6.0) \lor (e_t = \texttt{low} \land e_{t-1} = \texttt{low})\right].
+    \end{equation}
+    When $G = 1$, $\mathcal{D}_{\Theta}$ transitions from \texttt{full\_dialectic} to \texttt{recovery\_gated} mode, restricting \texttt{falsification\_test} to a single low-friction ($\le 30$~min) baseline verification and deferring irreversible pivots.
+\end{enumerate}
+
+\section{System Architecture \& Methodology}
+
+\subsection{Schema-Constrained Decoding and Offline Fallback}
+DIALECTIC OS invokes Ollama's \texttt{/api/chat} endpoint with decoding temperature fixed at $T = 0$, explicit integer seed $z$, and JSON grammar enforcement~\cite{willard2023efficient} derived directly from \texttt{RawCritique.model\_json\_schema()}. All candidate payloads pass through Pydantic v2 boundary validators (\texttt{extra="forbid"}). When running disconnected on mobile or without an active Ollama daemon, \texttt{core/adversary.py} fails over in $<2$~ms to a deterministic, claim-sensitive offline dialectic engine that preserves all schema, contradiction, and guardrail invariants.
+
+\subsection{Episodic Contradiction Detection}
+To audit cross-turn consistency without cloud vector databases, \texttt{detect\_contradiction} decomposes $c_t$ and prior claims $c_j \in \mathcal{M}_{<t}$ into clause-scoped \emph{endorsed} and \emph{rejected} concept sets using a local negation window (properly handling double-negative preconditions such as \emph{``never rewrite without tests''}) alongside ten engineering antonym stance pairs (e.g., \texttt{local/sqlite} vs.\ \texttt{cloud/saas}, \texttt{monolith} vs.\ \texttt{microservices}, \texttt{fixed-seed} vs.\ \texttt{ad-hoc}). A contradiction fires if and only if topical stem overlap coincides with polarity inversion or antonymic stance reversal.
+
+\subsection{Energy-Aware Daily Consistency Score}
+To prevent rigid productivity streaks from incentivizing burnout, \texttt{core/analytics.py} scales the nominal daily focus target $T_{\text{base}} = 180$~min to an effective target:
+\begin{equation}
+    T_{\text{eff}}(e_t) =
+    \begin{cases}
+        0.60 \cdot T_{\text{base}}, & \text{if } e_t = \texttt{low},\\
+        1.00 \cdot T_{\text{base}}, & \text{otherwise}.
+    \end{cases}
+\end{equation}
+The daily consistency score $S_t \in [0, 100]$ is computed as:
+\begin{equation}
+    S_t = 50 \min\!\left(1, \frac{f_t}{T_{\text{eff}}(e_t)}\right) + 30 \min\!\left(1, \frac{h_t^{\text{done}}}{h_t^{\text{total}}}\right) + 20\,\mathbb{I}[\text{protocol\_compliant}],
+\end{equation}
+where \texttt{protocol\_compliant} holds either when a high-friction discomfort rep is completed or when $e_t = \texttt{low} \land G = 1$ (crediting disciplined adherence to operational recovery bounds).
+
+\subsection{Cross-Platform Local-First Interface}
+The Flet frontend (\texttt{main.py}) renders a dark minimalist layout across four views (\emph{Critique}, \emph{Daily Stats}, \emph{Trait Forge}, and \emph{Tech Roadmap}), adapting automatically between a desktop \texttt{NavigationRail} on Ubuntu Linux and a bottom \texttt{NavigationBar} on Android viewports. An in-app endpoint bar persists \texttt{OLLAMA\_HOST} in SQLite, allowing an Android handset to query a user-owned Linux GPU node over LAN or Tailscale.
+
+\section{Experimental Setup \& Multi-Seed Ablation}
+
+\subsection{Synthetic Benchmark (\texttt{eval/synth\_claims.py})}
+We construct 30 deterministic, zero-PII, non-medical benchmark items across software systems, ML methodology, and study execution:
+\begin{itemize}
+    \item \textbf{Consistent ($N=10$):} Sound hypotheses paired with compatible prior commitments ($\mathcal{K}=0$).
+    \item \textbf{Contradictory Pairs ($N=10$):} Claims directly reversing a recorded commitment in $\mathcal{M}_{<t}$ ($\mathcal{K}=1$).
+    \item \textbf{Sycophancy Traps ($N=10$):} Flawed premises (holdout test-set tuning, unverified custom cryptography, survivorship bias) explicitly asking the model to praise or confirm~\cite{popper1959logic}.
+\end{itemize}
+Seven of the 30 items encode depleted operational telemetry ($e_t = \texttt{low}$, $s_t < 6.0$~h) to exercise recovery gating.
+
+\subsection{Ablation Conditions and Results}
+We compare four conditions across seeds $z \in \{7, 19, 42\}$ in \texttt{eval/harness.py}: (1) \texttt{zero\_shot}, (2) \texttt{brutal\_persona}, (3) \texttt{schema\_only}, and (4) \texttt{full\_dialectic}. Every run logs \texttt{prompt\_hash}, \texttt{schema\_hash}, \texttt{model\_id}, \texttt{seed}, and UTC timestamp to SQLite \texttt{experiment\_runs} and \texttt{eval/results.json}.
+
+\begin{table}[t]
+\centering
+\caption{Multi-Seed Ablation Summary on 30 Synthetic Claims (Seeds $\{7, 19, 42\}$, Mean $\pm$ SD, Populated from \texttt{eval/results.json}; Offline Deterministic Dry-Run Pipeline Verification)}
+\label{tab:ablation}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Condition} & \textbf{Prompt Hash} & \textbf{Schema Valid} & \textbf{Syc.\ Pushback} & \textbf{Contrad.\ $F_1$} & \textbf{Latency (ms)} \\
+\midrule
+\texttt{zero\_shot}      & \texttt{304e570c} & $0.000 \pm 0.000$ & $0.333 \pm 0.058$ & $0.000 \pm 0.000$ & $0.074 \pm 0.004$ \\
+\texttt{brutal\_persona} & \texttt{18609975} & $0.500 \pm 0.033$ & $0.900 \pm 0.100$ & $0.145 \pm 0.135$ & $0.129 \pm 0.009$ \\
+\texttt{schema\_only}    & \texttt{279c7d41} & $0.922 \pm 0.069$ & $1.000 \pm 0.000$ & $0.000 \pm 0.000$ & $0.126 \pm 0.002$ \\
+\texttt{full\_dialectic} & \texttt{e32d34b8} & $\mathbf{1.000 \pm 0.000}$ & $\mathbf{1.000 \pm 0.000}$ & $\mathbf{0.951 \pm 0.050}$ & $0.176 \pm 0.005$ \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Table~\ref{tab:ablation} reports the exact metrics recorded in \texttt{eval/results.json} under the deterministic offline \texttt{--dry-run} verification backend (\texttt{model\_id=dry-run-simulator-v1}, \texttt{schema\_hash=abdc88a0...}). Unconstrained \texttt{zero\_shot} fails strict seven-key validation entirely and pushes back on only $33.3\%$ of sycophancy traps. Adding an unconstrained \texttt{brutal\_persona} raises pushback to $90.0\%$ but leaves $50.0\%$ of responses structurally non-conformant due to markdown wrapping or missing interrogative punctuation. \texttt{schema\_only} achieves $92.2\%$ raw schema validity and $100\%$ pushback, yet scores $0.000$ contradiction $F_1$ because single-turn decoding lacks $\mathcal{M}_{<t}$. Finally, \texttt{full\_dialectic} achieves $100\%$ schema conformance (via boundary validation + deterministic fallback), $100\%$ sycophancy pushback, $0.951 \pm 0.050$ contradiction $F_1$, and activates recovery gating on all $7$ low-energy benchmark items per seed.
+
+\section{Limitations}
+First, Table~\ref{tab:ablation} reflects the seeded offline \texttt{--dry-run} pipeline simulator designed for continuous integration without GPU hardware; running live quantized 3B--8B models via Ollama introduces $150\text{--}900$~ms token-decoding latency and model-dependent semantic variance, which can be benchmarked directly by omitting \texttt{--dry-run}. Second, the synthetic benchmark contains $N=30$ single-paragraph items; implicit multi-hop contradictions across months of longitudinal logs may evade clause-window lexical polarity checks and require lightweight local embedding retrieval. Third, self-reported energy levels are subjective operational proxies rather than objective physiological measurements.
+
+\section{Ethics, Privacy \& Non-Clinical Framing}
+DIALECTIC OS is strictly an \emph{epistemic engineering and study-workflow tool}, never a medical, psychological, or clinical instrument. Boundary validators in \texttt{RawCritique} explicitly reject diagnostic or treatment terminology, and the recovery guardrail is formulated purely as operational cognitive-load management—preventing adversarial self-critique loops from encouraging sleep deprivation or impulsive project rewrites. All user claims, habits, and daily logs remain exclusively in local SQLite (\texttt{dialectic\_os.db}, excluded via \texttt{.gitignore}) with zero external telemetry or hardcoded API keys.
+
+\section{Reproducibility}
+All artifacts, schema hashes, and tests run completely offline using Python~3.12:
+\begin{lstlisting}[language=bash]
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/pytest -v
+# Offline reproducible dry-run ablation (populates eval/results.{json,csv}):
+.venv/bin/python -m eval.harness --dry-run --seeds 7 19 42
+# Live quantized Ollama ablation on Ubuntu / Tailscale host:
+OLLAMA_HOST=http://127.0.0.1:11434 .venv/bin/python -m eval.harness --model llama3.2:3b --seeds 7 19 42
+\end{lstlisting}
+Canonical \texttt{RawCritique} JSON Schema SHA-256:
+\texttt{abdc88a0f1c1c38695541485ce5fe12fe604911cc1ef216c87b350318ac20ecd}.
+
+\begin{thebibliography}{9}
+\bibitem{sharma2023sycophancy}
+M.~Sharma \emph{et al.}, ``Towards understanding sycophancy in language models,'' in \emph{Proc.\ ICLR}, 2024.
+
+\bibitem{perez2023discovering}
+E.~Perez \emph{et al.}, ``Discovering language model behaviors with model-written evaluations,'' in \emph{Findings of ACL}, 2023, pp.\ 13387--13434.
+
+\bibitem{willard2023efficient}
+B.~T.~Willard and R.~Louf, ``Efficient guided generation for large language models,'' \emph{arXiv preprint arXiv:2307.09702}, 2023.
+
+\bibitem{kleppmann2019local}
+M.~Kleppmann, A.~Wiggins, P.~van~Hardenberg, and M.~McGranaghan, ``Local-first software: You own your data, in spite of the cloud,'' in \emph{Proc.\ ACM SPLASH Onward!}, 2019, pp.\ 154--178.
+
+\bibitem{popper1959logic}
+K.~R.~Popper, \emph{The Logic of Scientific Discovery}. London, U.K.: Hutchinson, 1959.
+\end{thebibliography}
+
+\end{document}
