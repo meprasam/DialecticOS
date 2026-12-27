@@ -16,6 +16,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import sys
 import flet as ft
 
 from core.adversary import (
@@ -1739,4 +1740,9 @@ def main(page: ft.Page) -> None:
 
 if __name__ == "__main__":
     assets_path = Path(__file__).resolve().parent / "assets"
-    ft.run(main, assets_dir=str(assets_path) if assets_path.exists() else "assets")
+    assets = str(assets_path) if assets_path.exists() else "assets"
+    if "--web" in sys.argv:
+        # Browser mode: avoids the Linux desktop GPU (Impeller/Wayland) blank-window issue.
+        ft.run(main, assets_dir=assets, view=ft.AppView.WEB_BROWSER, port=8550, no_cdn=True)
+    else:
+        ft.run(main, assets_dir=assets)
