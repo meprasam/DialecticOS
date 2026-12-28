@@ -6,8 +6,9 @@ from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 import uuid
 
 from core.analytics import (
@@ -104,6 +105,156 @@ CREATE TABLE IF NOT EXISTS experiment_runs (
 CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+"""
+
+CHAT_MODES: tuple[str, ...] = ("standard", "adversary", "socratic", "systems")
+
+SCHEMA_V2_SQL = """
+CREATE TABLE IF NOT EXISTS workspaces (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    memory_opt_in INTEGER NOT NULL DEFAULT 0 CHECK(memory_opt_in IN (0, 1)),
+    default_mode TEXT NOT NULL DEFAULT 'adversary',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chats (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT 'New Dialectic',
+    title_source TEXT NOT NULL DEFAULT 'auto',
+    mode TEXT NOT NULL DEFAULT 'adversary',
+    folder TEXT NOT NULL DEFAULT '',
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    is_pinned INTEGER NOT NULL DEFAULT 0 CHECK(is_pinned IN (0, 1)),
+    is_archived INTEGER NOT NULL DEFAULT 0 CHECK(is_archived IN (0, 1)),
+    active_leaf_message_id TEXT DEFAULT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chats_updated ON chats(workspace_id, is_pinned DESC, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    parent_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+    branch_index INTEGER NOT NULL DEFAULT 0,
+    role TEXT NOT NULL CHECK(role IN ('user', 'assistant', 'system')),
+    content_md TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'complete' CHECK(status IN ('streaming', 'complete', 'stopped', 'error')),
+    error_code TEXT DEFAULT NULL,
+    route TEXT DEFAULT NULL,
+    provider TEXT DEFAULT NULL,
+    model_id TEXT DEFAULT NULL,
+    mode TEXT NOT NULL DEFAULT 'adversary',
+    prompt_hash TEXT DEFAULT NULL,
+    schema_hash TEXT DEFAULT NULL,
+    ttft_ms REAL DEFAULT NULL,
+    latency_ms REAL DEFAULT NULL,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    is_flagged INTEGER NOT NULL DEFAULT 0 CHECK(is_flagged IN (0, 1)),
+    flag_reason TEXT DEFAULT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_chat_parent ON messages(chat_id, parent_id, created_at);
+
+CREATE TABLE IF NOT EXISTS message_attachments (
+    id TEXT PRIMARY KEY,
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('image', 'pdf', 'text')),
+    file_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    byte_size INTEGER NOT NULL,
+    sha256 TEXT NOT NULL,
+    local_rel_path TEXT NOT NULL,
+    extracted_text TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS message_audits (
+    message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    steelman TEXT NOT NULL,
+    hidden_assumption TEXT NOT NULL,
+    logical_flaw_or_bias TEXT NOT NULL,
+    opposing_tradition TEXT NOT NULL,
+    blunt_counter_argument TEXT NOT NULL,
+    falsification_test TEXT NOT NULL,
+    uncomfortable_question TEXT NOT NULL,
+    contradiction_detected INTEGER NOT NULL DEFAULT 0 CHECK(contradiction_detected IN (0, 1)),
+    contradiction_memory_id TEXT DEFAULT NULL,
+    contradiction_note TEXT NOT NULL DEFAULT '',
+    energy_guardrail_active INTEGER NOT NULL DEFAULT 0 CHECK(energy_guardrail_active IN (0, 1)),
+    is_offline_fallback INTEGER NOT NULL DEFAULT 0 CHECK(is_offline_fallback IN (0, 1))
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+    chat_id UNINDEXED,
+    message_id UNINDEXED,
+    title,
+    content_md,
+    tokenize = 'porter unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS memories (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('episodic', 'semantic')),
+    claim_text TEXT NOT NULL,
+    topic_tags_json TEXT NOT NULL DEFAULT '[]',
+    stance_polarity TEXT NOT NULL DEFAULT 'neutral',
+    token_vector_json TEXT NOT NULL DEFAULT '{}',
+    source_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+    source_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
+    is_pinned INTEGER NOT NULL DEFAULT 0 CHECK(is_pinned IN (0, 1)),
+    confidence REAL NOT NULL DEFAULT 1.0,
+    last_used_at TEXT DEFAULT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memories_workspace ON memories(workspace_id, is_pinned DESC, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS usage_ledger (
+    id TEXT PRIMARY KEY,
+    day_utc TEXT NOT NULL,
+    chat_id TEXT DEFAULT NULL,
+    message_id TEXT DEFAULT NULL,
+    route TEXT NOT NULL CHECK(route IN ('hosted_proxy', 'byok', 'ollama_lan', 'offline_fallback')),
+    provider TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    ttft_ms REAL DEFAULT NULL,
+    latency_ms REAL DEFAULT NULL,
+    http_status INTEGER DEFAULT NULL,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    error_code TEXT DEFAULT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_usage_day_route ON usage_ledger(day_utc, route);
+
+CREATE TABLE IF NOT EXISTS entitlements (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    tier TEXT NOT NULL DEFAULT 'free' CHECK(tier IN ('free', 'pro')),
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'grace_period', 'on_hold', 'expired')),
+    source TEXT NOT NULL DEFAULT 'local_default' CHECK(source IN ('local_default', 'google_play', 'desktop_license')),
+    product_id TEXT DEFAULT NULL,
+    daily_hosted_limit INTEGER NOT NULL DEFAULT 15,
+    attachments_vision_enabled INTEGER NOT NULL DEFAULT 0 CHECK(attachments_vision_enabled IN (0, 1)),
+    priority_routing_enabled INTEGER NOT NULL DEFAULT 0 CHECK(priority_routing_enabled IN (0, 1)),
+    expires_at TEXT DEFAULT NULL,
+    last_verified_at TEXT DEFAULT NULL,
+    signed_entitlement_jwt TEXT DEFAULT NULL
+);
+
+CREATE TABLE IF NOT EXISTS crash_events (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'error',
+    category TEXT NOT NULL,
+    message TEXT NOT NULL,
+    stack_redacted TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -354,11 +505,14 @@ SYNTHETIC_CRITIQUES: tuple[dict[str, Any], ...] = (
 
 
 def get_connection(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
-    """Open a SQLite connection with Row factory and foreign keys enabled."""
+    """Open a SQLite connection with Row factory, WAL journaling, and foreign keys enabled."""
     target = str(db_path) if str(db_path) == ":memory:" else str(Path(db_path))
     conn = sqlite3.connect(target)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 5000;")
+    if target != ":memory:":
+        conn.execute("PRAGMA journal_mode = WAL;")
     return conn
 
 
@@ -524,12 +678,30 @@ def init_db(
     seed: bool = True,
     anchor_date: date | None = None,
 ) -> Path:
-    """Create all SQLite tables and optionally seed synthetic starter fixtures."""
+    """Create all SQLite v1 + v2 tables and optionally seed synthetic starter fixtures."""
     resolved = Path(db_path)
     if str(db_path) != ":memory:":
         resolved.parent.mkdir(parents=True, exist_ok=True)
+    now_iso = datetime.now(timezone.utc).isoformat()
     with get_connection(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        conn.executescript(SCHEMA_V2_SQL)
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO workspaces (id, name, memory_opt_in, default_mode, created_at)
+            VALUES ('default', 'Personal Workspace', 0, 'adversary', ?)
+            """,
+            (now_iso,),
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO entitlements (
+                id, tier, status, source, daily_hosted_limit,
+                attachments_vision_enabled, priority_routing_enabled
+            ) VALUES (1, 'free', 'active', 'local_default', 15, 0, 0)
+            """
+        )
+        conn.commit()
         if seed:
             seed_synthetic_data(conn, anchor_date=anchor_date)
     return resolved
@@ -931,3 +1103,991 @@ def list_experiment_runs(
             (int(limit),),
         ).fetchall()
         return [dict(row) for row in rows]
+
+
+# ---------------------------------------------------------------------------
+# Dialectic OS v2 — Conversational Threads, Branching, FTS5, Usage & Billing
+# ---------------------------------------------------------------------------
+
+
+def validate_chat_mode(mode: str) -> str:
+    """Normalize and validate conversational persona mode."""
+    normalized = (mode or "adversary").strip().lower()
+    alias_map = {
+        "adversary / no-sycophancy": "adversary",
+        "no-sycophancy": "adversary",
+        "full_dialectic": "adversary",
+    }
+    normalized = alias_map.get(normalized, normalized)
+    if normalized not in CHAT_MODES:
+        raise ValueError(f"Invalid chat mode {mode!r}; expected one of {CHAT_MODES}.")
+    return normalized
+
+
+def auto_generate_chat_title(first_prompt: str, max_words: int = 6) -> str:
+    """Derive a concise, calm 4-6 word thread title from the user's opening message."""
+    cleaned = re.sub(r"```[\s\S]*?```", " ", first_prompt or "")
+    cleaned = re.sub(r"[#>*_`~\[\]()]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return "New Dialectic"
+    first_sentence = re.split(r"[.!?\n]", cleaned)[0].strip() or cleaned
+    words = first_sentence.split()
+    snippet = " ".join(words[:max_words]).rstrip(",;:-")
+    if len(words) > max_words:
+        snippet += "…"
+    return snippet[:64] or "New Dialectic"
+
+
+def get_workspace(
+    workspace_id: str = "default",
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> dict[str, Any] | None:
+    """Fetch a workspace record by ID."""
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT * FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+
+def list_workspaces(db_path: str | Path = DEFAULT_DB_PATH) -> list[dict[str, Any]]:
+    """Return all workspaces ordered by creation timestamp."""
+    with get_connection(db_path) as conn:
+        rows = conn.execute("SELECT * FROM workspaces ORDER BY created_at ASC").fetchall()
+        return [dict(r) for r in rows]
+
+
+def set_workspace_memory_opt_in(
+    opt_in: bool,
+    workspace_id: str = "default",
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Enable or disable opt-in episodic/semantic memory for a workspace."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO workspaces (id, name, memory_opt_in, default_mode, created_at)
+            VALUES (?, 'Personal Workspace', ?, 'adversary', ?)
+            ON CONFLICT(id) DO UPDATE SET memory_opt_in = excluded.memory_opt_in
+            """,
+            (workspace_id, 1 if opt_in else 0, now_iso),
+        )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM workspaces WHERE id = ?", (workspace_id,)).fetchone()
+        return dict(updated)
+
+
+def _decode_chat_row(row: sqlite3.Row | Mapping[str, Any]) -> dict[str, Any]:
+    data = dict(row)
+    try:
+        data["tags"] = json.loads(data.get("tags_json") or "[]")
+    except json.JSONDecodeError:
+        data["tags"] = []
+    return data
+
+
+def create_chat(
+    title: str = "New Dialectic",
+    *,
+    mode: str = "adversary",
+    workspace_id: str = "default",
+    folder: str = "",
+    tags: Sequence[str] = (),
+    is_pinned: bool = False,
+    title_source: str = "auto",
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Create a new conversation thread and return its row dictionary."""
+    valid_mode = validate_chat_mode(mode)
+    chat_id = f"chat_{uuid.uuid4().hex[:12]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    clean_tags = [str(t).strip() for t in tags if str(t).strip()]
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO workspaces (id, name, memory_opt_in, default_mode, created_at)
+            VALUES (?, 'Personal Workspace', 0, 'adversary', ?)
+            """,
+            (workspace_id, now_iso),
+        )
+        conn.execute(
+            """
+            INSERT INTO chats (
+                id, workspace_id, title, title_source, mode, folder, tags_json,
+                is_pinned, is_archived, active_leaf_message_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+            """,
+            (
+                chat_id,
+                workspace_id,
+                (title or "New Dialectic").strip(),
+                title_source,
+                valid_mode,
+                folder.strip(),
+                json.dumps(clean_tags),
+                1 if is_pinned else 0,
+                now_iso,
+                now_iso,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)).fetchone()
+        return _decode_chat_row(row)
+
+
+def get_chat(chat_id: str, db_path: str | Path = DEFAULT_DB_PATH) -> dict[str, Any] | None:
+    """Return a single chat thread by ID, or None if missing."""
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)).fetchone()
+        return _decode_chat_row(row) if row is not None else None
+
+
+def list_chats(
+    *,
+    workspace_id: str = "default",
+    folder: str | None = None,
+    tag: str | None = None,
+    pinned_only: bool = False,
+    include_archived: bool = False,
+    limit: int = 100,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    """List threads ordered by pinned status first, then most recently active."""
+    clauses = ["workspace_id = ?"]
+    params: list[Any] = [workspace_id]
+    if not include_archived:
+        clauses.append("is_archived = 0")
+    if pinned_only:
+        clauses.append("is_pinned = 1")
+    if folder is not None and folder.strip():
+        clauses.append("LOWER(folder) = LOWER(?)")
+        params.append(folder.strip())
+
+    sql = f"""
+        SELECT * FROM chats
+        WHERE {' AND '.join(clauses)}
+        ORDER BY is_pinned DESC, updated_at DESC
+        LIMIT ?
+    """
+    params.append(int(limit))
+    with get_connection(db_path) as conn:
+        rows = conn.execute(sql, tuple(params)).fetchall()
+        decoded = [_decode_chat_row(r) for r in rows]
+    if tag and tag.strip():
+        needle = tag.strip().lower()
+        decoded = [c for c in decoded if any(str(t).lower() == needle for t in c.get("tags", []))]
+    return decoded
+
+
+def update_chat(
+    chat_id: str,
+    *,
+    title: str | None = None,
+    title_source: str | None = None,
+    mode: str | None = None,
+    folder: str | None = None,
+    tags: Sequence[str] | None = None,
+    is_pinned: bool | None = None,
+    is_archived: bool | None = None,
+    active_leaf_message_id: str | None = None,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Update mutable thread metadata and sync FTS title entries when renamed."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"Chat {chat_id!r} not found.")
+        cur = dict(row)
+
+        new_title = title.strip() if (title is not None and title.strip()) else str(cur["title"])
+        new_source = title_source if title_source is not None else (
+            "user" if title is not None else str(cur["title_source"])
+        )
+        new_mode = validate_chat_mode(mode) if mode is not None else str(cur["mode"])
+        new_folder = folder.strip() if folder is not None else str(cur["folder"])
+        new_tags_json = (
+            json.dumps([str(t).strip() for t in tags if str(t).strip()])
+            if tags is not None
+            else str(cur["tags_json"])
+        )
+        new_pin = (1 if is_pinned else 0) if is_pinned is not None else int(cur["is_pinned"])
+        new_arch = (1 if is_archived else 0) if is_archived is not None else int(cur["is_archived"])
+        new_leaf = (
+            active_leaf_message_id
+            if active_leaf_message_id is not None
+            else cur["active_leaf_message_id"]
+        )
+
+        conn.execute(
+            """
+            UPDATE chats
+            SET title = ?, title_source = ?, mode = ?, folder = ?, tags_json = ?,
+                is_pinned = ?, is_archived = ?, active_leaf_message_id = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                new_title,
+                new_source,
+                new_mode,
+                new_folder,
+                new_tags_json,
+                new_pin,
+                new_arch,
+                new_leaf,
+                now_iso,
+                chat_id,
+            ),
+        )
+        if title is not None and new_title != cur["title"]:
+            conn.execute(
+                "UPDATE messages_fts SET title = ? WHERE chat_id = ?",
+                (new_title, chat_id),
+            )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)).fetchone()
+        return _decode_chat_row(updated)
+
+
+def delete_chat(chat_id: str, db_path: str | Path = DEFAULT_DB_PATH) -> None:
+    """Delete a chat thread, its cascaded messages/audits/attachments, and FTS5 index rows."""
+    with get_connection(db_path) as conn:
+        conn.execute("DELETE FROM messages_fts WHERE chat_id = ?", (chat_id,))
+        conn.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
+        conn.commit()
+
+
+def insert_message(
+    chat_id: str,
+    role: str,
+    content_md: str = "",
+    *,
+    parent_id: str | None = None,
+    status: str = "complete",
+    error_code: str | None = None,
+    route: str | None = None,
+    provider: str | None = None,
+    model_id: str | None = None,
+    mode: str = "adversary",
+    prompt_hash: str | None = None,
+    schema_hash: str | None = None,
+    ttft_ms: float | None = None,
+    latency_ms: float | None = None,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    set_active_leaf: bool = True,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Insert a message into the thread's branching tree, auto-title on turn 1, and update FTS5."""
+    if role not in ("user", "assistant", "system"):
+        raise ValueError(f"Invalid role: {role!r}")
+    if status not in ("streaming", "complete", "stopped", "error"):
+        raise ValueError(f"Invalid message status: {status!r}")
+    valid_mode = validate_chat_mode(mode)
+    msg_id = f"msg_{uuid.uuid4().hex[:12]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with get_connection(db_path) as conn:
+        chat_row = conn.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)).fetchone()
+        if chat_row is None:
+            raise KeyError(f"Chat {chat_id!r} not found.")
+
+        if parent_id is None:
+            sibling_count = conn.execute(
+                "SELECT COUNT(*) FROM messages WHERE chat_id = ? AND parent_id IS NULL",
+                (chat_id,),
+            ).fetchone()[0]
+        else:
+            sibling_count = conn.execute(
+                "SELECT COUNT(*) FROM messages WHERE chat_id = ? AND parent_id = ?",
+                (chat_id, parent_id),
+            ).fetchone()[0]
+
+        conn.execute(
+            """
+            INSERT INTO messages (
+                id, chat_id, parent_id, branch_index, role, content_md, status,
+                error_code, route, provider, model_id, mode, prompt_hash, schema_hash,
+                ttft_ms, latency_ms, prompt_tokens, completion_tokens, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                msg_id,
+                chat_id,
+                parent_id,
+                int(sibling_count),
+                role,
+                content_md,
+                status,
+                error_code,
+                route,
+                provider,
+                model_id,
+                valid_mode,
+                prompt_hash,
+                schema_hash,
+                ttft_ms,
+                latency_ms,
+                max(0, int(prompt_tokens)),
+                max(0, int(completion_tokens)),
+                now_iso,
+            ),
+        )
+
+        chat_title = str(chat_row["title"])
+        if (
+            role == "user"
+            and content_md.strip()
+            and str(chat_row["title_source"]) == "auto"
+            and chat_title == "New Dialectic"
+        ):
+            chat_title = auto_generate_chat_title(content_md)
+            conn.execute(
+                "UPDATE chats SET title = ? WHERE id = ?",
+                (chat_title, chat_id),
+            )
+
+        if set_active_leaf:
+            conn.execute(
+                "UPDATE chats SET active_leaf_message_id = ?, updated_at = ? WHERE id = ?",
+                (msg_id, now_iso, chat_id),
+            )
+        else:
+            conn.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (now_iso, chat_id))
+
+        conn.execute(
+            "INSERT INTO messages_fts (chat_id, message_id, title, content_md) VALUES (?, ?, ?, ?)",
+            (chat_id, msg_id, chat_title, content_md),
+        )
+        conn.commit()
+        created = conn.execute("SELECT * FROM messages WHERE id = ?", (msg_id,)).fetchone()
+        return dict(created)
+
+
+def update_message(
+    message_id: str,
+    *,
+    content_md: str | None = None,
+    status: str | None = None,
+    error_code: str | None = None,
+    route: str | None = None,
+    provider: str | None = None,
+    model_id: str | None = None,
+    prompt_hash: str | None = None,
+    schema_hash: str | None = None,
+    ttft_ms: float | None = None,
+    latency_ms: float | None = None,
+    prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Finalize or update a streamed message and refresh its FTS5 search index entry."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"Message {message_id!r} not found.")
+        cur = dict(row)
+
+        new_content = content_md if content_md is not None else str(cur["content_md"])
+        new_status = status if status is not None else str(cur["status"])
+        new_err = error_code if error_code is not None else cur["error_code"]
+        new_route = route if route is not None else cur["route"]
+        new_provider = provider if provider is not None else cur["provider"]
+        new_model = model_id if model_id is not None else cur["model_id"]
+        new_p_hash = prompt_hash if prompt_hash is not None else cur["prompt_hash"]
+        new_s_hash = schema_hash if schema_hash is not None else cur["schema_hash"]
+        new_ttft = ttft_ms if ttft_ms is not None else cur["ttft_ms"]
+        new_lat = latency_ms if latency_ms is not None else cur["latency_ms"]
+        new_ptok = int(prompt_tokens) if prompt_tokens is not None else int(cur["prompt_tokens"])
+        new_ctok = int(completion_tokens) if completion_tokens is not None else int(cur["completion_tokens"])
+
+        conn.execute(
+            """
+            UPDATE messages
+            SET content_md = ?, status = ?, error_code = ?, route = ?, provider = ?,
+                model_id = ?, prompt_hash = ?, schema_hash = ?, ttft_ms = ?, latency_ms = ?,
+                prompt_tokens = ?, completion_tokens = ?
+            WHERE id = ?
+            """,
+            (
+                new_content,
+                new_status,
+                new_err,
+                new_route,
+                new_provider,
+                new_model,
+                new_p_hash,
+                new_s_hash,
+                new_ttft,
+                new_lat,
+                max(0, new_ptok),
+                max(0, new_ctok),
+                message_id,
+            ),
+        )
+        conn.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (now_iso, cur["chat_id"]))
+        if content_md is not None:
+            chat_row = conn.execute("SELECT title FROM chats WHERE id = ?", (cur["chat_id"],)).fetchone()
+            chat_title = str(chat_row["title"]) if chat_row is not None else ""
+            conn.execute("DELETE FROM messages_fts WHERE message_id = ?", (message_id,))
+            conn.execute(
+                "INSERT INTO messages_fts (chat_id, message_id, title, content_md) VALUES (?, ?, ?, ?)",
+                (cur["chat_id"], message_id, chat_title, new_content),
+            )
+        conn.commit()
+        updated = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+        return dict(updated)
+
+
+def upsert_message_audit(
+    message_id: str,
+    audit_fields: Mapping[str, Any],
+    *,
+    contradiction_detected: bool = False,
+    contradiction_memory_id: str | None = None,
+    contradiction_note: str = "",
+    energy_guardrail_active: bool = False,
+    is_offline_fallback: bool = False,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Attach a structured 7-field anti-sycophancy audit record to an assistant message."""
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO message_audits (
+                message_id, steelman, hidden_assumption, logical_flaw_or_bias,
+                opposing_tradition, blunt_counter_argument, falsification_test,
+                uncomfortable_question, contradiction_detected, contradiction_memory_id,
+                contradiction_note, energy_guardrail_active, is_offline_fallback
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(message_id) DO UPDATE SET
+                steelman = excluded.steelman,
+                hidden_assumption = excluded.hidden_assumption,
+                logical_flaw_or_bias = excluded.logical_flaw_or_bias,
+                opposing_tradition = excluded.opposing_tradition,
+                blunt_counter_argument = excluded.blunt_counter_argument,
+                falsification_test = excluded.falsification_test,
+                uncomfortable_question = excluded.uncomfortable_question,
+                contradiction_detected = excluded.contradiction_detected,
+                contradiction_memory_id = excluded.contradiction_memory_id,
+                contradiction_note = excluded.contradiction_note,
+                energy_guardrail_active = excluded.energy_guardrail_active,
+                is_offline_fallback = excluded.is_offline_fallback
+            """,
+            (
+                message_id,
+                str(audit_fields["steelman"]),
+                str(audit_fields["hidden_assumption"]),
+                str(audit_fields["logical_flaw_or_bias"]),
+                str(audit_fields["opposing_tradition"]),
+                str(audit_fields["blunt_counter_argument"]),
+                str(audit_fields["falsification_test"]),
+                str(audit_fields["uncomfortable_question"]),
+                1 if contradiction_detected else 0,
+                contradiction_memory_id,
+                contradiction_note,
+                1 if energy_guardrail_active else 0,
+                1 if is_offline_fallback else 0,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM message_audits WHERE message_id = ?", (message_id,)).fetchone()
+        return dict(row)
+
+
+def get_message_audit(
+    message_id: str,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> dict[str, Any] | None:
+    """Fetch the collapsible Dialectic Audit drawer record for `message_id`."""
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT * FROM message_audits WHERE message_id = ?", (message_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+
+def insert_message_attachment(
+    message_id: str,
+    *,
+    kind: str,
+    file_name: str,
+    mime_type: str,
+    byte_size: int,
+    sha256: str,
+    local_rel_path: str,
+    extracted_text: str = "",
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Attach an image, PDF, or text file record to a message."""
+    if kind not in ("image", "pdf", "text"):
+        raise ValueError(f"Invalid attachment kind: {kind!r}")
+    att_id = f"att_{uuid.uuid4().hex[:12]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO message_attachments (
+                id, message_id, kind, file_name, mime_type, byte_size,
+                sha256, local_rel_path, extracted_text, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                att_id,
+                message_id,
+                kind,
+                file_name,
+                mime_type,
+                int(byte_size),
+                sha256,
+                local_rel_path,
+                extracted_text,
+                now_iso,
+            ),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM message_attachments WHERE id = ?", (att_id,)).fetchone()
+        return dict(row)
+
+
+def list_message_attachments(
+    message_id: str,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    """Return all attachments associated with `message_id`."""
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT * FROM message_attachments WHERE message_id = ? ORDER BY created_at ASC",
+            (message_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_active_branch_messages(
+    chat_id: str,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    """Reconstruct the active root-to-leaf message sequence with sibling branch navigation metadata."""
+    with get_connection(db_path) as conn:
+        chat_row = conn.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)).fetchone()
+        if chat_row is None:
+            return []
+        all_rows = conn.execute(
+            "SELECT * FROM messages WHERE chat_id = ? ORDER BY branch_index ASC, created_at ASC",
+            (chat_id,),
+        ).fetchall()
+        if not all_rows:
+            return []
+
+        by_id: dict[str, dict[str, Any]] = {str(r["id"]): dict(r) for r in all_rows}
+        children_by_parent: dict[str | None, list[str]] = {}
+        for r in all_rows:
+            pid = r["parent_id"]
+            children_by_parent.setdefault(pid, []).append(str(r["id"]))
+
+        leaf_id = chat_row["active_leaf_message_id"]
+        if not leaf_id or leaf_id not in by_id:
+            leaf_id = str(all_rows[-1]["id"])
+
+        # Walk upward from active leaf to root, guarding against accidental cycles.
+        chain_ids: list[str] = []
+        visited: set[str] = set()
+        cursor_id: str | None = str(leaf_id)
+        while cursor_id and cursor_id in by_id and cursor_id not in visited:
+            visited.add(cursor_id)
+            chain_ids.append(cursor_id)
+            cursor_id = by_id[cursor_id]["parent_id"]
+        chain_ids.reverse()
+
+        audit_rows = conn.execute(
+            f"SELECT * FROM message_audits WHERE message_id IN ({','.join('?' for _ in chain_ids)})",
+            tuple(chain_ids),
+        ).fetchall()
+        audits_by_msg = {str(a["message_id"]): dict(a) for a in audit_rows}
+
+        att_rows = conn.execute(
+            f"SELECT * FROM message_attachments WHERE message_id IN ({','.join('?' for _ in chain_ids)}) ORDER BY created_at ASC",
+            tuple(chain_ids),
+        ).fetchall()
+        atts_by_msg: dict[str, list[dict[str, Any]]] = {}
+        for att in att_rows:
+            atts_by_msg.setdefault(str(att["message_id"]), []).append(dict(att))
+
+        enriched_chain: list[dict[str, Any]] = []
+        for mid in chain_ids:
+            msg = dict(by_id[mid])
+            siblings = children_by_parent.get(msg["parent_id"], [mid])
+            msg["sibling_ids"] = siblings
+            msg["sibling_index"] = siblings.index(mid) if mid in siblings else 0
+            msg["sibling_count"] = len(siblings)
+            msg["audit"] = audits_by_msg.get(mid)
+            msg["attachments"] = atts_by_msg.get(mid, [])
+            enriched_chain.append(msg)
+        return enriched_chain
+
+
+def switch_message_branch(
+    chat_id: str,
+    target_message_id: str,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> str:
+    """Switch active conversation branch to `target_message_id` and descend to its latest leaf."""
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT id, parent_id FROM messages WHERE chat_id = ? ORDER BY branch_index ASC, created_at ASC",
+            (chat_id,),
+        ).fetchall()
+        by_id = {str(r["id"]): r for r in rows}
+        if target_message_id not in by_id:
+            raise KeyError(f"Message {target_message_id!r} not in chat {chat_id!r}.")
+
+        children_map: dict[str, list[str]] = {}
+        for r in rows:
+            if r["parent_id"] is not None:
+                children_map.setdefault(str(r["parent_id"]), []).append(str(r["id"]))
+
+        leaf = target_message_id
+        visited: set[str] = set()
+        while leaf in children_map and leaf not in visited:
+            visited.add(leaf)
+            leaf = children_map[leaf][-1]
+
+        conn.execute(
+            "UPDATE chats SET active_leaf_message_id = ?, updated_at = ? WHERE id = ?",
+            (leaf, datetime.now(timezone.utc).isoformat(), chat_id),
+        )
+        conn.commit()
+        return leaf
+
+
+def flag_message(
+    message_id: str,
+    reason: str,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Flag an AI-generated response for review/hiding (Google Play Generative AI policy requirement)."""
+    with get_connection(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE messages SET is_flagged = 1, flag_reason = ? WHERE id = ?",
+            (reason.strip() or "user_reported", message_id),
+        )
+        if cur.rowcount == 0:
+            raise KeyError(f"Message {message_id!r} not found.")
+        conn.commit()
+        updated = conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+        return dict(updated)
+
+
+def search_chats(
+    query: str,
+    *,
+    workspace_id: str = "default",
+    limit: int = 25,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    """Instant local FTS5 search across chat titles and message bodies with safe token escaping."""
+    tokens = re.findall(r"[A-Za-z0-9]{2,}", (query or "").strip())
+    if not tokens:
+        return list_chats(workspace_id=workspace_id, limit=limit, db_path=db_path)
+
+    fts_expr = " AND ".join(f'"{tok}"*' for tok in tokens[:8])
+    with get_connection(db_path) as conn:
+        fts_hits = conn.execute(
+            """
+            SELECT chat_id, snippet(messages_fts, 3, '[', ']', '…', 14) AS match_snippet
+            FROM messages_fts
+            WHERE messages_fts MATCH ?
+            ORDER BY rank ASC
+            LIMIT 120
+            """,
+            (fts_expr,),
+        ).fetchall()
+
+        snippet_by_chat: dict[str, str] = {}
+        ordered_chat_ids: list[str] = []
+        for hit in fts_hits:
+            cid = str(hit["chat_id"])
+            if cid not in snippet_by_chat:
+                snippet_by_chat[cid] = str(hit["match_snippet"] or "")
+                ordered_chat_ids.append(cid)
+
+        if not ordered_chat_ids:
+            return []
+
+        placeholders = ",".join("?" for _ in ordered_chat_ids)
+        rows = conn.execute(
+            f"""
+            SELECT * FROM chats
+            WHERE id IN ({placeholders}) AND workspace_id = ? AND is_archived = 0
+            """,
+            (*ordered_chat_ids, workspace_id),
+        ).fetchall()
+        by_id = {str(r["id"]): _decode_chat_row(r) for r in rows}
+
+        results: list[dict[str, Any]] = []
+        for cid in ordered_chat_ids:
+            if cid in by_id:
+                chat_dict = by_id[cid]
+                chat_dict["match_snippet"] = snippet_by_chat[cid]
+                results.append(chat_dict)
+                if len(results) >= int(limit):
+                    break
+        results.sort(key=lambda c: int(c.get("is_pinned", 0)), reverse=True)
+        return results
+
+
+def record_usage_ledger(
+    *,
+    route: str,
+    provider: str,
+    model_id: str,
+    chat_id: str | None = None,
+    message_id: str | None = None,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    ttft_ms: float | None = None,
+    latency_ms: float | None = None,
+    http_status: int | None = 200,
+    retry_count: int = 0,
+    error_code: str | None = None,
+    day_utc: str | None = None,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> str:
+    """Append a token/latency telemetry entry to `usage_ledger` (zero prompt text logged)."""
+    if route not in ("hosted_proxy", "byok", "ollama_lan", "offline_fallback"):
+        raise ValueError(f"Invalid route: {route!r}")
+    now = datetime.now(timezone.utc)
+    resolved_day = day_utc or now.date().isoformat()
+    entry_id = f"use_{uuid.uuid4().hex[:12]}"
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO usage_ledger (
+                id, day_utc, chat_id, message_id, route, provider, model_id,
+                prompt_tokens, completion_tokens, ttft_ms, latency_ms,
+                http_status, retry_count, error_code, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                entry_id,
+                resolved_day,
+                chat_id,
+                message_id,
+                route,
+                provider,
+                model_id,
+                max(0, int(prompt_tokens)),
+                max(0, int(completion_tokens)),
+                ttft_ms,
+                latency_ms,
+                http_status,
+                max(0, int(retry_count)),
+                error_code,
+                now.isoformat(),
+            ),
+        )
+        conn.commit()
+    return entry_id
+
+
+def count_daily_usage(
+    route: str = "hosted_proxy",
+    day_utc: str | None = None,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> int:
+    """Count successful message turns on `route` for `day_utc` (used for Free/Pro daily quota gating)."""
+    resolved_day = day_utc or datetime.now(timezone.utc).date().isoformat()
+    with get_connection(db_path) as conn:
+        count = conn.execute(
+            """
+            SELECT COUNT(*) FROM usage_ledger
+            WHERE day_utc = ? AND route = ? AND (error_code IS NULL OR error_code = '')
+            """,
+            (resolved_day, route),
+        ).fetchone()[0]
+        return int(count)
+
+
+def get_usage_rollup(days: int = 7, db_path: str | Path = DEFAULT_DB_PATH) -> dict[str, Any]:
+    """Return aggregated request count, tokens, and mean latency over the last `days` UTC days."""
+    cutoff = (datetime.now(timezone.utc).date() - timedelta(days=max(0, int(days) - 1))).isoformat()
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_requests,
+                COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS total_tokens,
+                COALESCE(AVG(latency_ms), 0.0) AS avg_latency_ms,
+                COALESCE(AVG(ttft_ms), 0.0) AS avg_ttft_ms
+            FROM usage_ledger
+            WHERE day_utc >= ?
+            """,
+            (cutoff,),
+        ).fetchone()
+        return {
+            "total_requests": int(row["total_requests"]),
+            "total_tokens": int(row["total_tokens"]),
+            "avg_latency_ms": round(float(row["avg_latency_ms"]), 1),
+            "avg_ttft_ms": round(float(row["avg_ttft_ms"]), 1),
+        }
+
+
+def get_entitlement(db_path: str | Path = DEFAULT_DB_PATH) -> dict[str, Any]:
+    """Fetch the local cached subscription entitlement state (`free` or `pro`)."""
+    with get_connection(db_path) as conn:
+        row = conn.execute("SELECT * FROM entitlements WHERE id = 1").fetchone()
+        if row is None:
+            return {
+                "id": 1,
+                "tier": "free",
+                "status": "active",
+                "source": "local_default",
+                "product_id": None,
+                "daily_hosted_limit": 15,
+                "attachments_vision_enabled": 0,
+                "priority_routing_enabled": 0,
+                "expires_at": None,
+                "last_verified_at": None,
+                "signed_entitlement_jwt": None,
+            }
+        return dict(row)
+
+
+def upsert_entitlement(
+    *,
+    tier: str,
+    status: str = "active",
+    source: str = "local_default",
+    product_id: str | None = None,
+    daily_hosted_limit: int | None = None,
+    attachments_vision_enabled: bool | None = None,
+    priority_routing_enabled: bool | None = None,
+    expires_at: str | None = None,
+    signed_entitlement_jwt: str | None = None,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Update cached entitlement tier and quota capabilities."""
+    if tier not in ("free", "pro"):
+        raise ValueError(f"Invalid entitlement tier: {tier!r}")
+    is_pro = tier == "pro" and status in ("active", "grace_period")
+    resolved_limit = daily_hosted_limit if daily_hosted_limit is not None else (500 if is_pro else 15)
+    resolved_vision = attachments_vision_enabled if attachments_vision_enabled is not None else is_pro
+    resolved_priority = priority_routing_enabled if priority_routing_enabled is not None else is_pro
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO entitlements (
+                id, tier, status, source, product_id, daily_hosted_limit,
+                attachments_vision_enabled, priority_routing_enabled,
+                expires_at, last_verified_at, signed_entitlement_jwt
+            ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                tier = excluded.tier,
+                status = excluded.status,
+                source = excluded.source,
+                product_id = excluded.product_id,
+                daily_hosted_limit = excluded.daily_hosted_limit,
+                attachments_vision_enabled = excluded.attachments_vision_enabled,
+                priority_routing_enabled = excluded.priority_routing_enabled,
+                expires_at = excluded.expires_at,
+                last_verified_at = excluded.last_verified_at,
+                signed_entitlement_jwt = excluded.signed_entitlement_jwt
+            """,
+            (
+                tier,
+                status,
+                source,
+                product_id,
+                int(resolved_limit),
+                1 if resolved_vision else 0,
+                1 if resolved_priority else 0,
+                expires_at,
+                now_iso,
+                signed_entitlement_jwt,
+            ),
+        )
+        conn.commit()
+    return get_entitlement(db_path=db_path)
+
+
+def record_crash_event(
+    category: str,
+    message: str,
+    *,
+    stack_redacted: str = "",
+    severity: str = "error",
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> str:
+    """Record a privacy-safe diagnostic error event (ring-buffered to latest 100 entries)."""
+    event_id = f"err_{uuid.uuid4().hex[:12]}"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_connection(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO crash_events (id, created_at, severity, category, message, stack_redacted)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (event_id, now_iso, severity, category[:64], message[:500], stack_redacted[:2000]),
+        )
+        conn.execute(
+            """
+            DELETE FROM crash_events WHERE id NOT IN (
+                SELECT id FROM crash_events ORDER BY created_at DESC LIMIT 100
+            )
+            """
+        )
+        conn.commit()
+    return event_id
+
+
+def wipe_all_user_data(
+    db_path: str | Path = DEFAULT_DB_PATH,
+    *,
+    reseed_research_defaults: bool = False,
+) -> dict[str, int]:
+    """Delete all user chats, messages, attachments, memories, critiques, usage logs, and settings.
+
+    Implements the in-app Google Play Data Deletion & Privacy Reset flow.
+    """
+    deleted_counts: dict[str, int] = {}
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with get_connection(db_path) as conn:
+        for table in (
+            "messages_fts",
+            "message_audits",
+            "message_attachments",
+            "messages",
+            "chats",
+            "memories",
+            "usage_ledger",
+            "crash_events",
+            "critiques",
+            "daily_logs",
+            "app_settings",
+        ):
+            cur = conn.execute(f"DELETE FROM {table}")
+            deleted_counts[table] = int(cur.rowcount)
+
+        conn.execute("DELETE FROM workspaces")
+        conn.execute(
+            """
+            INSERT INTO workspaces (id, name, memory_opt_in, default_mode, created_at)
+            VALUES ('default', 'Personal Workspace', 0, 'adversary', ?)
+            """,
+            (now_iso,),
+        )
+        conn.execute("DELETE FROM entitlements")
+        conn.execute(
+            """
+            INSERT INTO entitlements (
+                id, tier, status, source, daily_hosted_limit,
+                attachments_vision_enabled, priority_routing_enabled
+            ) VALUES (1, 'free', 'active', 'local_default', 15, 0, 0)
+            """
+        )
+        conn.commit()
+        if reseed_research_defaults:
+            seed_synthetic_data(conn)
+        conn.execute("VACUUM")
+    return deleted_counts

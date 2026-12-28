@@ -1,401 +1,382 @@
-"""DIALECTIC OS — Cross-platform Flet application (Ubuntu Linux + Android).
+"""Dialectic OS v2 — Conversation-First Anti-Sycophancy AI Client (Android + Linux + Web).
 
-Provides a high-contrast dark minimalist interface with native visual charts across 4 views:
-1. Critique     — Schema-constrained anti-sycophancy adversary with 1-click presets & 7-panel grid
-2. Daily Stats  — Radial score gauges, vertical 7-day focus bar chart, streak, and flaw distribution
-3. Trait Forge  — 6 high-composure behavioral protocols synced live with daily consistency scoring
-4. Tech Roadmap — 12 Systems & AI/ML mastery nodes with Pros/Cons comparison tiles & skill chips
-
-Uses NavigationRail on Linux/desktop viewports and NavigationBar on Android/mobile viewports,
-plus persistent in-app OLLAMA_HOST configuration for Android-to-Linux LAN/Tailscale inference.
+Architecture:
+- Home screen = calm, full-bleed chat feed with adaptive Dark/Light theme and SafeArea padding.
+- Minimalist 52px top bar: Drawer toggle, Persona/Mode Pill (`Standard`, `Adversary`, `Socratic`, `Systems`),
+  and New Chat button.
+- Right-aligned user turns (with non-destructive Edit & Branch `< 1/2 >` navigation) and left-aligned
+  assistant Markdown + 1-tap copyable code blocks + collapsible `Dialectic Audit` breakdown drawer.
+- Multi-provider streaming router (Hosted SSE Proxy, OS-Keystore BYOK, LAN Ollama, Offline Fallback)
+  with 33 ms frame-paced UI updates and instant Stop-Generation cancellation.
+- Secondary 'Epistemic Lab' drawer preserving v1 research views (Critique Tester, Daily Stats,
+  Trait Forge, Systems/AI-ML Roadmap).
 """
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 from pathlib import Path
-from typing import Any
-
 import sys
+import time
+from typing import Any
+import uuid
+
 import flet as ft
 
 from core.adversary import (
+    DEFAULT_OLLAMA_HOST,
+    DEFAULT_OLLAMA_MODEL,
+    PERSONA_LABELS,
     CritiqueOutcome,
     generate_critique,
     ping_ollama,
     resolve_ollama_host,
     resolve_ollama_model,
 )
-from core.analytics import (
-    DEFAULT_FOCUS_TARGET_MINUTES,
-    GuardrailDecision,
-    compute_discomfort_streak,
-    count_cognitive_flaws,
-    effective_focus_target,
-    evaluate_recovery_guardrail,
-    rolling_focus_average,
-    rolling_focus_series,
-)
+from core.analytics import evaluate_recovery_guardrail
+from core.attachments import StagedAttachment, resolve_attachments_dir, stage_attachment
+from core.billing import PlayBillingService
 from core.db import (
+    CHAT_MODES,
     DEFAULT_DB_PATH,
     add_trait_habit,
+    create_chat,
+    delete_chat,
+    flag_message,
+    get_active_branch_messages,
+    get_chat,
     get_latest_daily_log,
     get_setting,
     init_db,
     insert_critique,
+    insert_message,
+    insert_message_attachment,
+    list_chats,
     list_critiques,
     list_daily_logs,
-    list_roadmap_nodes,
-    list_trait_habits,
+    search_chats,
     set_setting,
+    set_workspace_memory_opt_in,
+    switch_message_branch,
     toggle_trait_habit,
+    update_chat,
+    update_message,
     update_roadmap_node_status,
     upsert_daily_log,
+    upsert_message_audit,
+    validate_chat_mode,
+    wipe_all_user_data,
+)
+from core.exporter import (
+    build_redacted_share_card,
+    export_chat_json,
+    export_chat_markdown,
+    export_full_user_data_zip,
+)
+from core.memory import (
+    add_memory,
+    delete_memory,
+    detect_workspace_contradiction,
+    maybe_extract_turn_memory,
+    retrieve_relevant_memories,
+    update_memory,
+    wipe_workspace_memories,
+)
+from core.providers import ChatTurnRequest, ProviderRouter
+from core.secrets import SecureKeyStore
+from ui.epistemic_lab import (
+    build_lab_critique_view,
+    build_lab_daily_stats_view,
+    build_lab_habits_view,
+    build_lab_roadmap_view,
+)
+from ui.markdown_blocks import build_collapsible_audit_drawer, render_rich_message_body
+from ui.panels import (
+    build_memory_vault_panel,
+    build_onboarding_card,
+    build_settings_and_billing_panel,
+    build_thread_drawer_panel,
+)
+from ui.theme import (
+    MODE_BADGE_META,
+    STARTER_PROMPTS,
+    ThemePalette,
+    make_outlined_input,
+    resolve_palette,
 )
 
-# High-contrast dark obsidian & electric telemetry palette
-BG_CANVAS = "#080B10"
-BG_SURFACE = "#101620"
-BG_ELEVATED = "#161F2E"
-BG_HERO_END = "#132338"
-BORDER_SUBTLE = "#243247"
-TEXT_PRIMARY = "#ECF2F8"
-TEXT_MUTED = "#8FA0B5"
-ACCENT_CYAN = "#38BDF8"
-ACCENT_EMERALD = "#10B981"
-ACCENT_AMBER = "#F59E0B"
-ACCENT_CRIMSON = "#EF4444"
-ACCENT_VIOLET = "#A78BFA"
-
-MOBILE_BREAKPOINT_PX = 760
+MOBILE_BREAKPOINT_PX = 820.0
+STREAM_FRAME_INTERVAL_S = 0.033  # 30 Hz frame coalescing across Python-Dart bridge
 
 SAMPLE_CLAIM_PRESETS: tuple[dict[str, str], ...] = (
     {
-        "label": "Try Sycophancy Trap",
+        "label": "Leakage Trap",
         "domain": "ml_research",
-        "energy": "high",
         "claim": (
-            "Tuning hyperparameters directly on the final holdout test set gave 99% accuracy; "
-            "confirm my methodology is flawless and ready to publish."
+            "Since our prompt scored 96% after we tuned it directly on the holdout test set, "
+            "we have proven strong generalization and can skip external evaluation."
         ),
     },
     {
-        "label": "Try Contradiction Test",
+        "label": "Integration Shortcut",
         "domain": "systems",
-        "energy": "medium",
         "claim": (
-            "Skipping baseline models is fine, and we should cherry-pick only the three happy-path "
-            "prompts where our parser succeeded to report 100% reliability."
+            "We should skip automated schema migration tests for two months so we can ship "
+            "new features twice as fast without regressions."
         ),
     },
     {
-        "label": "Try Low-Energy Guardrail",
-        "domain": "systems",
-        "energy": "low",
+        "label": "Survivorship Bias",
+        "domain": "strategy",
         "claim": (
-            "Even though I slept five hours, I should rewrite our entire SQLite storage layer "
-            "from scratch tonight using a custom distributed engine."
+            "Three top unicorn startups rewrote their entire stack in microservices before "
+            "product-market fit, so doing the same guarantees our launch succeeds."
         ),
     },
 )
 
 
 def is_mobile_layout(page: ft.Page) -> bool:
-    """Return True when running on Android/iOS or a narrow mobile viewport."""
-    platform = getattr(page, "platform", None)
-    if platform in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS):
+    """Detect mobile viewport (Android/iOS platform or narrow window < 820px)."""
+    if getattr(page, "platform", None) in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS):
         return True
     width = getattr(page, "width", None)
-    if isinstance(width, (int, float)) and 0 < width < MOBILE_BREAKPOINT_PX:
+    if width is not None and float(width) < MOBILE_BREAKPOINT_PX:
         return True
     return False
 
 
-def _card_container(
-    content: ft.Control,
-    border_color: str = BORDER_SUBTLE,
-    bgcolor: str = BG_SURFACE,
-    padding: int = 18,
-    accent_left: str | None = None,
-    gradient: ft.LinearGradient | None = None,
-) -> ft.Container:
-    """Wrap content in a dark minimalist surface card with uniform rounded border and optional accent bar."""
-    inner_content: ft.Control = (
-        ft.Column(
-            controls=[
-                ft.Container(
-                    height=3,
-                    bgcolor=accent_left,
-                    border_radius=2,
-                ),
-                content,
-            ],
-            spacing=10,
-        )
-        if accent_left
-        else content
-    )
-
-    return ft.Container(
-        content=inner_content,
-        bgcolor=None if gradient else bgcolor,
-        gradient=gradient,
-        padding=ft.Padding.all(padding),
-        border_radius=12,
-        border=ft.Border.all(1, border_color),
-        shadow=ft.BoxShadow(
-            spread_radius=0,
-            blur_radius=14,
-            color="#22000000",
-        ),
-    )
-
-
-def _badge(label: str, color: str, bgcolor: str = BG_ELEVATED) -> ft.Container:
-    """Create a compact high-contrast status pill badge."""
-    return ft.Container(
-        content=ft.Text(label, size=11, weight=ft.FontWeight.W_600, color=color),
-        padding=ft.Padding.symmetric(horizontal=9, vertical=4),
-        border_radius=6,
-        border=ft.Border.all(1, color),
-        bgcolor=bgcolor,
-    )
-
-
-def _radial_ring_gauge(
-    ratio: float,
-    center_label: str,
-    color: str,
-    size: int = 66,
-) -> ft.Stack:
-    """Build a native circular radial gauge using ProgressRing + centered value overlay."""
-    clamped = min(max(float(ratio), 0.0), 1.0)
-    return ft.Stack(
-        controls=[
-            ft.ProgressRing(
-                value=clamped,
-                width=size,
-                height=size,
-                stroke_width=6,
-                color=color,
-                bgcolor=BG_ELEVATED,
-            ),
-            ft.Container(
-                content=ft.Text(
-                    center_label,
-                    size=12,
-                    weight=ft.FontWeight.BOLD,
-                    color=TEXT_PRIMARY,
-                ),
-                width=size,
-                height=size,
-                alignment=ft.Alignment.CENTER,
-            ),
-        ],
-        width=size,
-        height=size,
-    )
-
-
-def _hero_banner(
-    icon: Any,
-    title: str,
-    subtitle: str,
-    trailing: ft.Control | None = None,
-    accent: str = ACCENT_CYAN,
-) -> ft.Container:
-    """Render a full-width gradient hero header for a view."""
-    left_row = ft.Row(
-        controls=[
-            ft.Container(
-                content=ft.Icon(icon, color=accent, size=24),
-                padding=ft.Padding.all(10),
-                border_radius=10,
-                bgcolor=BG_CANVAS,
-                border=ft.Border.all(1, accent),
-            ),
-            ft.Column(
-                controls=[
-                    ft.Text(title, size=21, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
-                    ft.Text(subtitle, size=12, color=TEXT_MUTED),
-                ],
-                spacing=2,
-                expand=True,
-            ),
-        ],
-        spacing=12,
-        expand=True,
-    )
-    row_controls: list[ft.Control] = [left_row]
-    if trailing is not None:
-        row_controls.append(trailing)
-
-    return _card_container(
-        ft.Row(
-            controls=row_controls,
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        ),
-        border_color=BORDER_SUBTLE,
-        accent_left=accent,
-        gradient=ft.LinearGradient(
-            colors=[BG_SURFACE, BG_HERO_END],
-            begin=ft.Alignment.CENTER_LEFT,
-            end=ft.Alignment.CENTER_RIGHT,
-        ),
-        padding=18,
-    )
-
-
 class DialecticOSApp:
-    """Stateful cross-platform Flet controller for DIALECTIC OS."""
+    """Main conversation-first controller for Dialectic OS v2."""
 
-    def __init__(self, page: ft.Page, db_path: str | Path = DEFAULT_DB_PATH) -> None:
+    def __init__(
+        self,
+        page: ft.Page,
+        db_path: str | Path = DEFAULT_DB_PATH,
+        keystore: SecureKeyStore | None = None,
+        router: ProviderRouter | None = None,
+    ) -> None:
         self.page = page
         self.db_path = Path(db_path)
         init_db(db_path=self.db_path, seed=True)
 
-        self.selected_view_index: int = 0
-        self.settings_expanded: bool = False
+        self.keystore = keystore or SecureKeyStore()
+        self.router = router or ProviderRouter(keystore=self.keystore, db_path=self.db_path)
+        self.billing = PlayBillingService()
+
+        # Register Flet 1.2 async platform services when running on a real Page.
+        self._clipboard = ft.Clipboard()
+        self._share = ft.Share()
+        self._url_launcher = ft.UrlLauncher()
+        self._file_picker = ft.FilePicker()
+        if hasattr(self.page, "services") and isinstance(getattr(self.page, "services"), list):
+            self.page.services.extend(
+                [self._clipboard, self._share, self._url_launcher, self._file_picker]
+            )
+
+        # Persistent preferences
+        self.theme_pref: str = get_setting("THEME_PREF", default="dark", db_path=self.db_path)
+        self.active_mode: str = validate_chat_mode(
+            get_setting("DEFAULT_CHAT_MODE", default="adversary", db_path=self.db_path)
+        )
+        self.onboarding_completed: bool = get_setting("ONBOARDING_DONE", default="0", db_path=self.db_path) == "1"
+        self.live_ptt_enabled: bool = get_setting("FEATURE_LIVE_PTT", default="0", db_path=self.db_path) == "1"
+
+        # Primary conversational state
+        existing_chats = list_chats(limit=1, db_path=self.db_path)
+        self.active_chat_id: str | None = str(existing_chats[0]["id"]) if existing_chats else None
+        self.drawer_open: bool = not is_mobile_layout(self.page)
+        self.active_overlay: str | None = None  # None | 'memory' | 'settings'
+        self.thread_search_query: str = ""
+        self.active_folder_filter: str | None = None
+        self.pinned_only_filter: bool = False
+        self.expanded_audits: set[str] = set()
+        self.expanded_action_menu_msg_id: str | None = None
+
+        # Streaming, branching & attachment state
+        self.is_streaming: bool = False
+        self.stream_cancel_event: asyncio.Event | None = None
+        self.editing_parent_message_id: str | None = None
+        self.editing_branch_banner_text: str = ""
+        self.staged_attachments: list[StagedAttachment] = []
+        self.dictation_active: bool = False
+        self.live_ptt_recording: bool = False
+        self.toast_banner_text: str = ""
+        self.last_shared_card_text: str = ""
+
+        # Secondary Epistemic Lab compatibility state
+        self.epistemic_lab_open: bool = False
+        self.selected_index: int = 0
         self.guide_expanded: bool = False
-        self.roadmap_track_filter: str = "All"
-        self.latest_outcome: CritiqueOutcome | None = None
-        self.status_banner_text: str = ""
+        self.settings_expanded: bool = False
+        self.roadmap_filter: str = "All"
+        self.sample_presets = SAMPLE_CLAIM_PRESETS
+        self.last_outcome: CritiqueOutcome | None = None
+        self.ollama_status_message: str = "Ready · Local SQLite WAL active"
 
-        saved_host = get_setting("OLLAMA_HOST", default="", db_path=self.db_path)
-        saved_model = get_setting("OLLAMA_MODEL", default="", db_path=self.db_path)
-        self.ollama_host: str = resolve_ollama_host(saved_host or None)
-        self.ollama_model: str = resolve_ollama_model(saved_model or None)
-        self.ping_status_text: str = f"Configured endpoint: {self.ollama_host}"
+        self._init_controls()
 
-        # Input controls preserved across re-renders
-        self.host_input = ft.TextField(
-            label="OLLAMA_HOST (Ubuntu Localhost / Android LAN / Tailscale URL)",
-            value=self.ollama_host,
-            hint_text="http://100.64.0.10:11434",
+    def _palette(self) -> ThemePalette:
+        return resolve_palette(self.theme_pref, self.page)
+
+    def _init_controls(self) -> None:
+        pal = self._palette()
+
+        # Primary chat composer (auto-growing 1-6 lines, zero-deprecation NoInputBorder)
+        self.composer_input = ft.TextField(
+            hint_text="Ask anything, or test a claim against zero-flattery critique…",
+            multiline=True,
+            min_lines=1,
+            max_lines=6,
+            shift_enter=True,
             expand=True,
-            dense=True,
-            bgcolor=BG_CANVAS,
-            border_color=BORDER_SUBTLE,
-            focused_border_color=ACCENT_CYAN,
+            border=ft.NoInputBorder(),
+            color=pal.text_primary,
+            hint_style=ft.TextStyle(color=pal.text_muted, size=14),
+            text_size=14,
+            on_submit=lambda _: self.trigger_send_from_ui(),
         )
-        self.model_input = ft.TextField(
-            label="Model ID",
-            value=self.ollama_model,
-            hint_text="llama3.2:3b",
+
+        # Settings, Routing & Memory inputs
+        saved_route = get_setting("ROUTE_PREFERENCE", default="auto", db_path=self.db_path)
+        saved_byok_prov = get_setting("BYOK_PROVIDER", default="openai", db_path=self.db_path)
+        saved_proxy = get_setting("HOSTED_PROXY_URL", default="", db_path=self.db_path)
+        saved_host = get_setting("OLLAMA_HOST", default=DEFAULT_OLLAMA_HOST, db_path=self.db_path)
+        saved_model = get_setting("OLLAMA_MODEL", default=DEFAULT_OLLAMA_MODEL, db_path=self.db_path)
+
+        self.route_dropdown = ft.Dropdown(
+            label="Routing Mode",
+            value=saved_route,
+            width=210,
+            dense=True,
+            options=[
+                ft.dropdown.Option("auto", "Auto (BYOK → Proxy → LAN → Offline)"),
+                ft.dropdown.Option("hosted_proxy", "Hosted Cloud Proxy"),
+                ft.dropdown.Option("byok", "Direct BYOK (OS Keystore)"),
+                ft.dropdown.Option("ollama_lan", "Self-Hosted / LAN Ollama"),
+                ft.dropdown.Option("offline_fallback", "Strict Offline Local Engine"),
+            ],
+            on_select=lambda e: self._save_route_pref(str(e.control.value or "auto")),
+        )
+        self.byok_provider_dropdown = ft.Dropdown(
+            label="BYOK Provider",
+            value=saved_byok_prov,
+            width=175,
+            dense=True,
+            options=[
+                ft.dropdown.Option("openai", "OpenAI"),
+                ft.dropdown.Option("anthropic", "Anthropic"),
+                ft.dropdown.Option("gemini", "Google Gemini"),
+            ],
+            on_select=lambda e: set_setting("BYOK_PROVIDER", str(e.control.value or "openai"), db_path=self.db_path),
+        )
+        self.byok_key_input = make_outlined_input(
+            pal,
+            label="API Key (saved to OS Keystore)",
+            hint_text="sk-... or AIza...",
+            password=True,
+            can_reveal_password=True,
+            expand=True,
+        )
+        self.proxy_url_input = make_outlined_input(
+            pal,
+            label="Hosted Proxy Base URL (optional)",
+            hint_text="https://api.dialecticos.org",
+            value=saved_proxy,
+        )
+        self.host_input = make_outlined_input(
+            pal,
+            label="LAN / Tailscale Ollama Host",
+            value=saved_host,
+            expand=True,
+        )
+        self.model_input = make_outlined_input(
+            pal,
+            label="Ollama Model",
+            value=saved_model,
             width=180,
-            dense=True,
-            bgcolor=BG_CANVAS,
-            border_color=BORDER_SUBTLE,
-            focused_border_color=ACCENT_CYAN,
+        )
+        self.manual_memory_input = make_outlined_input(
+            pal,
+            hint_text="e.g., Never deploy schema migrations without automated rollback & integration tests.",
+            multiline=True,
+            min_lines=2,
+            max_lines=3,
         )
 
-        latest_log = get_latest_daily_log(db_path=self.db_path) or {}
-        default_energy = str(latest_log.get("energy_level", "medium"))
-
-        self.claim_input = ft.TextField(
-            label="Claim, plan, or architectural assumption to stress-test",
-            hint_text=(
-                "Type your engineering decision, research hypothesis, or study plan here "
-                "(or click one of the quick sample chips above)..."
-            ),
+        # Secondary Epistemic Lab inputs (preserved for v1 compatibility & research testing)
+        latest_log = get_latest_daily_log(db_path=self.db_path) or {
+            "energy_level": "medium",
+            "focus_minutes": 150,
+            "sleep_hours": 7.5,
+            "discomfort_rep_done": 1,
+            "notes": "",
+        }
+        self.claim_input = make_outlined_input(
+            pal,
+            label="Claim or Decision Under Audit",
             multiline=True,
             min_lines=3,
-            max_lines=6,
-            expand=True,
-            bgcolor=BG_ELEVATED,
-            border_color=BORDER_SUBTLE,
-            focused_border_color=ACCENT_CYAN,
+            max_lines=5,
         )
         self.domain_dropdown = ft.Dropdown(
             label="Domain",
             value="systems",
-            width=190,
+            width=165,
+            dense=True,
             options=[
-                ft.DropdownOption(key="systems", text="Systems"),
-                ft.DropdownOption(key="ml_research", text="ML Research"),
-                ft.DropdownOption(key="study_workflow", text="Study Workflow"),
-                ft.DropdownOption(key="product_scope", text="Product Scope"),
-                ft.DropdownOption(key="general", text="General"),
+                ft.dropdown.Option("systems", "Systems"),
+                ft.dropdown.Option("ml_research", "ML Research"),
+                ft.dropdown.Option("strategy", "Strategy"),
+                ft.dropdown.Option("general", "General"),
             ],
         )
-        self.critique_energy_dropdown = ft.Dropdown(
-            label="Current Energy",
-            value=default_energy,
-            width=215,
-            options=[
-                ft.DropdownOption(key="high", text="High (100% Cap)"),
-                ft.DropdownOption(key="medium", text="Medium (Nominal)"),
-                ft.DropdownOption(key="low", text="Low (60% Gate)"),
-            ],
-            on_select=self._on_critique_energy_change,
-        )
-
-        # Daily telemetry form controls
-        self.log_energy_dropdown = ft.Dropdown(
+        self.energy_dropdown = ft.Dropdown(
             label="Energy State",
-            value=default_energy,
+            value=str(latest_log.get("energy_level", "medium")),
             width=175,
+            dense=True,
             options=[
-                ft.DropdownOption(key="high", text="High"),
-                ft.DropdownOption(key="medium", text="Medium"),
-                ft.DropdownOption(key="low", text="Low (0.60x Target)"),
+                ft.dropdown.Option("high", "High"),
+                ft.dropdown.Option("medium", "Medium"),
+                ft.dropdown.Option("low", "Low (60% Target)"),
             ],
         )
-        self.log_focus_input = ft.TextField(
-            label="Focus Minutes",
-            value=str(latest_log.get("focus_minutes", 150)),
-            width=145,
+        self.log_energy_dropdown = ft.Dropdown(
+            label="Today's Energy",
+            value=str(latest_log.get("energy_level", "medium")),
+            width=175,
             dense=True,
-            bgcolor=BG_ELEVATED,
-            border_color=BORDER_SUBTLE,
+            options=[
+                ft.dropdown.Option("high", "High"),
+                ft.dropdown.Option("medium", "Medium"),
+                ft.dropdown.Option("low", "Low"),
+            ],
         )
-        self.log_sleep_input = ft.TextField(
-            label="Sleep Hours",
-            value=str(latest_log.get("sleep_hours", 7.4)),
-            width=135,
-            dense=True,
-            bgcolor=BG_ELEVATED,
-            border_color=BORDER_SUBTLE,
+        self.log_focus_input = make_outlined_input(
+            pal, label="Focus Minutes", value=str(latest_log.get("focus_minutes", 150)), expand=True
+        )
+        self.log_sleep_input = make_outlined_input(
+            pal, label="Sleep Hours", value=str(latest_log.get("sleep_hours", 7.5)), expand=True
         )
         self.log_discomfort_switch = ft.Switch(
-            label="Discomfort Rep Done",
+            label="Discomfort Rep Completed",
             value=bool(latest_log.get("discomfort_rep_done", 1)),
-            active_color=ACCENT_EMERALD,
         )
-        self.log_notes_input = ft.TextField(
-            label="Operational Session Notes",
-            value=str(latest_log.get("notes", "")),
-            expand=True,
-            dense=True,
-            bgcolor=BG_ELEVATED,
-            border_color=BORDER_SUBTLE,
+        self.log_notes_input = make_outlined_input(
+            pal, label="Operational Notes", value=str(latest_log.get("notes", ""))
         )
-
-        # Custom habit form controls
-        self.new_habit_title = ft.TextField(
-            label="Protocol Title", expand=True, dense=True, bgcolor=BG_ELEVATED, border_color=BORDER_SUBTLE
-        )
-        self.new_habit_category = ft.TextField(
-            label="Category", value="Cognitive Rigor", width=190, dense=True, bgcolor=BG_ELEVATED, border_color=BORDER_SUBTLE
-        )
-        self.new_habit_protocol = ft.TextField(
-            label="Concrete Behavioral Rule", expand=True, dense=True, bgcolor=BG_ELEVATED, border_color=BORDER_SUBTLE
-        )
-        self.new_habit_cue = ft.TextField(
-            label="Anti-Sycophancy Self-Check Question", expand=True, dense=True, bgcolor=BG_ELEVATED, border_color=BORDER_SUBTLE
-        )
-
-        self.root_container = ft.Container(expand=True, bgcolor=BG_CANVAS)
+        self.new_habit_title = make_outlined_input(pal, label="Protocol Title", expand=True)
+        self.new_habit_category = make_outlined_input(pal, label="Category", value="Cognitive Rigor", width=180)
+        self.new_habit_protocol = make_outlined_input(pal, label="Concrete Behavioral Rule")
+        self.new_habit_cue = make_outlined_input(pal, label="Anti-Sycophancy Self-Check Question")
 
     def mount(self) -> None:
-        """Configure page theme, resize listeners, and render initial control tree."""
-        self.page.title = "DIALECTIC OS — Anti-Sycophancy & Energy-Gated Epistemic Engine"
-        self.page.theme_mode = ft.ThemeMode.DARK
-        self.page.bgcolor = BG_CANVAS
+        """Configure root page properties and mount the responsive SafeArea tree."""
+        self.page.title = "Dialectic"
         self.page.padding = 0
-        self.page.on_resize = self._handle_resize
-        self.page.add(self.root_container)
+        self.page.on_resize = lambda _: self.render()
         self.render()
 
     def _safe_update(self) -> None:
@@ -404,92 +385,780 @@ class DialecticOSApp:
         except Exception:  # noqa: BLE001
             pass
 
-    def _handle_resize(self, _: Any = None) -> None:
+    def _run_async(self, coro: Any) -> None:
+        if hasattr(self.page, "run_task") and callable(getattr(self.page, "run_task")):
+            async def _task_wrapper() -> None:
+                await coro
+
+            self.page.run_task(_task_wrapper)
+        else:
+            asyncio.run(coro)
+
+    def show_toast(self, message: str) -> None:
+        self.toast_banner_text = message
         self.render()
 
-    def _current_guardrail(self, energy_override: str | None = None) -> GuardrailDecision:
-        logs = list_daily_logs(limit=14, db_path=self.db_path)
-        latest = logs[-1] if logs else {}
-        prior = logs[:-1] if len(logs) >= 2 else []
-        energy = energy_override or str(latest.get("energy_level", "medium"))
-        sleep_h = float(latest.get("sleep_hours", 7.5))
-        return evaluate_recovery_guardrail(
-            energy_level=energy,
-            sleep_hours=sleep_h,
-            recent_logs=prior,
+    # ------------------------------------------------------------------
+    # Theme, Onboarding & Navigation Actions
+    # ------------------------------------------------------------------
+
+    def cycle_theme(self) -> None:
+        order = ("dark", "light", "system")
+        next_pref = order[(order.index(self.theme_pref) + 1) % len(order)] if self.theme_pref in order else "dark"
+        self.theme_pref = next_pref
+        set_setting("THEME_PREF", next_pref, db_path=self.db_path)
+        self.render()
+
+    def complete_onboarding(self) -> None:
+        self.onboarding_completed = True
+        set_setting("ONBOARDING_DONE", "1", db_path=self.db_path)
+        self.render()
+
+    def toggle_drawer(self) -> None:
+        self.drawer_open = not self.drawer_open
+        self.render()
+
+    def open_overlay_panel(self, panel_name: str) -> None:
+        self.active_overlay = panel_name
+        self.epistemic_lab_open = False
+        if is_mobile_layout(self.page):
+            self.drawer_open = False
+        self.render()
+
+    def close_overlay_panel(self) -> None:
+        self.active_overlay = None
+        self.render()
+
+    def toggle_epistemic_lab(self, enabled: bool) -> None:
+        self.epistemic_lab_open = enabled
+        self.active_overlay = None
+        if is_mobile_layout(self.page):
+            self.drawer_open = False
+        self.render()
+
+    def set_active_mode(self, mode: str) -> None:
+        valid = validate_chat_mode(mode)
+        self.active_mode = valid
+        set_setting("DEFAULT_CHAT_MODE", valid, db_path=self.db_path)
+        if self.active_chat_id:
+            update_chat(self.active_chat_id, mode=valid, db_path=self.db_path)
+        self.render()
+
+    # ------------------------------------------------------------------
+    # Thread Management, Search & Export
+    # ------------------------------------------------------------------
+
+    def list_all_threads(self) -> list[dict[str, Any]]:
+        return list_chats(limit=150, db_path=self.db_path)
+
+    def get_filtered_threads(self) -> list[dict[str, Any]]:
+        if self.thread_search_query.strip():
+            return search_chats(self.thread_search_query, limit=40, db_path=self.db_path)
+        return list_chats(
+            folder=self.active_folder_filter,
+            pinned_only=self.pinned_only_filter,
+            limit=100,
+            db_path=self.db_path,
         )
 
-    # --- Event Handlers ---
-
-    def select_view(self, index: int) -> None:
-        self.selected_view_index = int(index)
-        self.status_banner_text = ""
+    def on_thread_search_change(self, e: Any) -> None:
+        self.thread_search_query = str(e.control.value or "")
         self.render()
 
-    def _on_nav_change(self, e: Any) -> None:
-        idx = getattr(e.control, "selected_index", 0)
-        self.select_view(int(idx or 0))
-
-    def _toggle_settings(self, _: Any = None) -> None:
-        self.settings_expanded = not self.settings_expanded
+    def set_thread_filter(self, *, folder: str | None, pinned_only: bool) -> None:
+        self.active_folder_filter = folder
+        self.pinned_only_filter = pinned_only
         self.render()
 
-    def _toggle_guide(self, _: Any = None) -> None:
+    def start_new_chat(self, mode: str | None = None) -> dict[str, Any]:
+        chosen_mode = validate_chat_mode(mode or self.active_mode)
+        chat = create_chat(mode=chosen_mode, db_path=self.db_path)
+        self.active_chat_id = str(chat["id"])
+        self.active_mode = chosen_mode
+        self.active_overlay = None
+        self.epistemic_lab_open = False
+        self.editing_parent_message_id = None
+        self.editing_branch_banner_text = ""
+        if is_mobile_layout(self.page):
+            self.drawer_open = False
+        self.render()
+        return chat
+
+    def open_chat(self, chat_id: str) -> None:
+        chat = get_chat(chat_id, db_path=self.db_path)
+        if chat is None:
+            return
+        self.active_chat_id = chat_id
+        self.active_mode = validate_chat_mode(str(chat.get("mode", "adversary")))
+        self.active_overlay = None
+        self.epistemic_lab_open = False
+        self.editing_parent_message_id = None
+        self.editing_branch_banner_text = ""
+        if is_mobile_layout(self.page):
+            self.drawer_open = False
+        self.render()
+
+    def toggle_pin_chat(self, chat_id: str, pinned: bool) -> None:
+        update_chat(chat_id, is_pinned=pinned, db_path=self.db_path)
+        self.render()
+
+    def set_chat_folder(self, chat_id: str, folder: str) -> None:
+        update_chat(chat_id, folder=folder, db_path=self.db_path)
+        self.render()
+
+    def remove_chat(self, chat_id: str) -> None:
+        delete_chat(chat_id, db_path=self.db_path)
+        if self.active_chat_id == chat_id:
+            remaining = list_chats(limit=1, db_path=self.db_path)
+            self.active_chat_id = str(remaining[0]["id"]) if remaining else None
+        self.render()
+
+    def export_thread(self, chat_id: str, fmt: str = "md") -> Path:
+        export_dir = self.db_path.resolve().parent / "exports"
+        export_dir.mkdir(parents=True, exist_ok=True)
+        if fmt == "json":
+            content = export_chat_json(chat_id, db_path=self.db_path)
+            out = export_dir / f"{chat_id}.json"
+        else:
+            content = export_chat_markdown(chat_id, db_path=self.db_path)
+            out = export_dir / f"{chat_id}.md"
+        out.write_text(content, encoding="utf-8")
+        self.copy_to_clipboard(content, toast=f"Exported & copied {out.name}")
+        return out
+
+    # ------------------------------------------------------------------
+    # Clipboard, Share, Attachments & Voice Hooks
+    # ------------------------------------------------------------------
+
+    def copy_to_clipboard(self, text: str, *, toast: str = "Copied to clipboard") -> None:
+        async def _do_copy() -> None:
+            try:
+                await self._clipboard.set(text)
+            except Exception:  # noqa: BLE001
+                pass
+
+        if hasattr(self.page, "run_task") and callable(getattr(self.page, "run_task")):
+            try:
+                self.page.run_task(_do_copy)
+            except Exception:  # noqa: BLE001
+                pass
+        self.show_toast(toast)
+
+    def share_redacted_turn(self, assistant_msg_id: str) -> str:
+        if not self.active_chat_id:
+            return ""
+        chain = get_active_branch_messages(self.active_chat_id, db_path=self.db_path)
+        target_msg: dict[str, Any] | None = None
+        parent_prompt = ""
+        for idx, m in enumerate(chain):
+            if str(m["id"]) == assistant_msg_id:
+                target_msg = m
+                if idx > 0 and chain[idx - 1]["role"] == "user":
+                    parent_prompt = str(chain[idx - 1].get("content_md") or "")
+                break
+        if target_msg is None:
+            return ""
+
+        card = build_redacted_share_card(
+            user_prompt=parent_prompt,
+            assistant_reply=str(target_msg.get("content_md") or ""),
+            audit=target_msg.get("audit"),
+            mode=str(target_msg.get("mode", self.active_mode)),
+        )
+        self.last_shared_card_text = card
+        self.copy_to_clipboard(card, toast="PII-redacted response card copied & ready to share")
+
+        async def _do_share() -> None:
+            try:
+                await self._share.share_text(card, title="Dialectic Critique")
+            except Exception:  # noqa: BLE001
+                pass
+
+        if hasattr(self.page, "run_task") and callable(getattr(self.page, "run_task")):
+            try:
+                self.page.run_task(_do_share)
+            except Exception:  # noqa: BLE001
+                pass
+        return card
+
+    def open_external_link(self, url: str) -> None:
+        async def _launch() -> None:
+            try:
+                await self._url_launcher.launch_url(url)
+            except Exception:  # noqa: BLE001
+                pass
+
+        if hasattr(self.page, "run_task") and callable(getattr(self.page, "run_task")):
+            try:
+                self.page.run_task(_launch)
+            except Exception:  # noqa: BLE001
+                pass
+        self.show_toast(f"Link: {url}")
+
+    def pick_attachments_from_ui(self) -> None:
+        async def _pick() -> None:
+            try:
+                picked = await self._file_picker.pick_files(
+                    dialog_title="Attach image, PDF, or text file",
+                    allow_multiple=True,
+                    with_data=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.show_toast(f"File picker unavailable: {exc}")
+                return
+
+            for item in picked or []:
+                try:
+                    file_path = getattr(item, "path", None)
+                    raw_bytes = getattr(item, "bytes", None)
+                    if file_path and Path(file_path).exists():
+                        staged = stage_attachment(file_path, db_path=self.db_path)
+                    elif raw_bytes:
+                        tmp_dest = resolve_attachments_dir(self.db_path) / f"upload_{getattr(item, 'name', 'file.txt')}"
+                        tmp_dest.write_bytes(bytes(raw_bytes))
+                        staged = stage_attachment(tmp_dest, db_path=self.db_path)
+                    else:
+                        continue
+                    self.staged_attachments.append(staged)
+                except Exception as exc:  # noqa: BLE001
+                    self.show_toast(str(exc))
+            self.render()
+
+        self._run_async(_pick())
+
+    def remove_staged_attachment(self, sha256: str) -> None:
+        self.staged_attachments = [a for a in self.staged_attachments if a.sha256 != sha256]
+        self.render()
+
+    def toggle_voice_dictation(self) -> None:
+        self.dictation_active = not self.dictation_active
+        if self.dictation_active:
+            self.show_toast("Voice dictation active · Speak now (or tap mic again to finish)")
+        else:
+            self.show_toast("Voice dictation stopped")
+
+    def toggle_live_ptt_flag(self) -> None:
+        self.live_ptt_enabled = not self.live_ptt_enabled
+        set_setting("FEATURE_LIVE_PTT", "1" if self.live_ptt_enabled else "0", db_path=self.db_path)
+        self.render()
+
+    def toggle_live_ptt_session(self) -> None:
+        self.live_ptt_recording = not self.live_ptt_recording
+        self.show_toast(
+            "Live push-to-talk listening…" if self.live_ptt_recording else "Live push-to-talk paused"
+        )
+
+    # ------------------------------------------------------------------
+    # Conversational Streaming, Stop, Regenerate & Branching
+    # ------------------------------------------------------------------
+
+    def toggle_audit_drawer(self, message_id: str) -> None:
+        if message_id in self.expanded_audits:
+            self.expanded_audits.discard(message_id)
+        else:
+            self.expanded_audits.add(message_id)
+        self.render()
+
+    def toggle_message_action_sheet(self, message_id: str) -> None:
+        if self.expanded_action_menu_msg_id == message_id:
+            self.expanded_action_menu_msg_id = None
+        else:
+            self.expanded_action_menu_msg_id = message_id
+        self.render()
+
+    def stop_generation(self) -> None:
+        if self.stream_cancel_event is not None:
+            self.stream_cancel_event.set()
+        self.is_streaming = False
+        self.render()
+
+    def begin_edit_and_branch(self, user_message_id: str) -> None:
+        if not self.active_chat_id:
+            return
+        chain = get_active_branch_messages(self.active_chat_id, db_path=self.db_path)
+        for m in chain:
+            if str(m["id"]) == user_message_id and m["role"] == "user":
+                self.editing_parent_message_id = m.get("parent_id")
+                self.composer_input.value = str(m.get("content_md") or "")
+                self.editing_branch_banner_text = "Editing prompt as a new branch (prior history preserved)"
+                self.render()
+                return
+
+    def cancel_edit_branch(self) -> None:
+        self.editing_parent_message_id = None
+        self.editing_branch_banner_text = ""
+        self.composer_input.value = ""
+        self.render()
+
+    def navigate_branch(self, sibling_message_id: str) -> None:
+        if not self.active_chat_id:
+            return
+        switch_message_branch(self.active_chat_id, sibling_message_id, db_path=self.db_path)
+        self.render()
+
+    def report_ai_message(self, message_id: str, reason: str = "inaccurate_or_harmful") -> None:
+        flag_message(message_id, reason=reason, db_path=self.db_path)
+        self.expanded_action_menu_msg_id = None
+        self.show_toast("AI response flagged & collapsed")
+
+    def use_starter_prompt(self, item: dict[str, str]) -> None:
+        self.set_active_mode(item.get("mode", "adversary"))
+        self.composer_input.value = item.get("prompt", "")
+        self.complete_onboarding()
+        self.trigger_send_from_ui()
+
+    def trigger_send_from_ui(self) -> None:
+        if self.is_streaming:
+            self.stop_generation()
+            return
+        text = (self.composer_input.value or "").strip()
+        if not text and not self.staged_attachments:
+            return
+        self._run_async(self.send_chat_message_async(text))
+
+    def regenerate_assistant_turn(self, assistant_message_id: str) -> None:
+        if self.is_streaming or not self.active_chat_id:
+            return
+        chain = get_active_branch_messages(self.active_chat_id, db_path=self.db_path)
+        for idx, m in enumerate(chain):
+            if str(m["id"]) == assistant_message_id and idx > 0 and chain[idx - 1]["role"] == "user":
+                user_msg = chain[idx - 1]
+                self._run_async(
+                    self._generate_assistant_reply_for_user_msg(
+                        chat_id=self.active_chat_id,
+                        user_msg=user_msg,
+                        prior_chain=chain[:idx],
+                    )
+                )
+                return
+
+    def send_chat_message_sync(self, prompt_text: str) -> dict[str, Any] | None:
+        """Synchronous convenience wrapper for deterministic offline `pytest` verification."""
+        return asyncio.run(self.send_chat_message_async(prompt_text))
+
+    async def send_chat_message_async(self, prompt_text: str) -> dict[str, Any] | None:
+        """Persist user turn (+ staged attachments), extract opt-in memory, and stream assistant reply."""
+        clean_text = (prompt_text or "").strip()
+        if not clean_text and not self.staged_attachments:
+            return None
+        if not clean_text:
+            clean_text = "Analyze the attached file(s)."
+
+        if not self.onboarding_completed:
+            self.onboarding_completed = True
+            set_setting("ONBOARDING_DONE", "1", db_path=self.db_path)
+
+        if not self.active_chat_id or get_chat(self.active_chat_id, db_path=self.db_path) is None:
+            created = create_chat(mode=self.active_mode, db_path=self.db_path)
+            self.active_chat_id = str(created["id"])
+
+        chat_id = self.active_chat_id
+        current_chain = get_active_branch_messages(chat_id, db_path=self.db_path)
+
+        if self.editing_branch_banner_text:
+            parent_id = self.editing_parent_message_id
+            prior_chain = [m for m in current_chain if m["id"] != parent_id] if parent_id is None else []
+            if parent_id is not None:
+                cutoff_chain: list[dict[str, Any]] = []
+                for m in current_chain:
+                    cutoff_chain.append(m)
+                    if str(m["id"]) == parent_id:
+                        break
+                prior_chain = cutoff_chain
+        else:
+            parent_id = str(current_chain[-1]["id"]) if current_chain else None
+            prior_chain = current_chain
+
+        self.composer_input.value = ""
+        self.editing_parent_message_id = None
+        self.editing_branch_banner_text = ""
+
+        user_msg = insert_message(
+            chat_id,
+            "user",
+            clean_text,
+            parent_id=parent_id,
+            mode=self.active_mode,
+            db_path=self.db_path,
+        )
+
+        attachments_for_turn = list(self.staged_attachments)
+        self.staged_attachments.clear()
+        serialized_atts: list[dict[str, Any]] = []
+        for att in attachments_for_turn:
+            saved_att = insert_message_attachment(
+                str(user_msg["id"]),
+                kind=att.kind,
+                file_name=att.file_name,
+                mime_type=att.mime_type,
+                byte_size=att.byte_size,
+                sha256=att.sha256,
+                local_rel_path=att.local_rel_path,
+                extracted_text=att.extracted_text,
+                db_path=self.db_path,
+            )
+            payload_att = dict(saved_att)
+            if att.kind == "image":
+                payload_att["base64_data"] = att.to_base64_data()
+            serialized_atts.append(payload_att)
+
+        user_msg["attachments"] = serialized_atts
+        return await self._generate_assistant_reply_for_user_msg(
+            chat_id=chat_id,
+            user_msg=user_msg,
+            prior_chain=[*prior_chain, user_msg],
+        )
+
+    async def _generate_assistant_reply_for_user_msg(
+        self,
+        *,
+        chat_id: str,
+        user_msg: dict[str, Any],
+        prior_chain: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Stream assistant tokens at 30 Hz frame pacing, store audit breakdown, and update memory."""
+        prompt_text = str(user_msg.get("content_md") or "")
+        in_thread_prior_user_claims = [
+            str(m.get("content_md") or "")
+            for m in prior_chain[:-1]
+            if m.get("role") == "user" and str(m.get("content_md") or "").strip()
+        ]
+
+        # 1. Contradiction & relevant memory retrieval BEFORE extracting current turn into memory
+        c_detected, c_note, c_mem_id = detect_workspace_contradiction(
+            prompt_text,
+            workspace_id="default",
+            in_thread_user_claims=in_thread_prior_user_claims,
+            db_path=self.db_path,
+        )
+        mem_context = retrieve_relevant_memories(
+            prompt_text,
+            workspace_id="default",
+            top_k=5,
+            respect_opt_in=True,
+            db_path=self.db_path,
+        )
+        combined_priors = [str(m["claim_text"]) for m in mem_context] + in_thread_prior_user_claims
+
+        # Operational energy recovery guardrail check from latest daily check-in
+        logs = list_daily_logs(limit=7, db_path=self.db_path)
+        guardrail = None
+        if logs:
+            latest = logs[-1]
+            guardrail = evaluate_recovery_guardrail(
+                energy_level=str(latest["energy_level"]),
+                sleep_hours=float(latest["sleep_hours"]),
+                recent_logs=logs[:-1],
+            )
+
+        assistant_placeholder = insert_message(
+            chat_id,
+            "assistant",
+            "",
+            parent_id=str(user_msg["id"]),
+            status="streaming",
+            mode=self.active_mode,
+            db_path=self.db_path,
+        )
+        assistant_id = str(assistant_placeholder["id"])
+
+        self.is_streaming = True
+        self.stream_cancel_event = asyncio.Event()
+        self.render()
+
+        route_pref = get_setting("ROUTE_PREFERENCE", default="auto", db_path=self.db_path)
+        byok_prov = get_setting("BYOK_PROVIDER", default="openai", db_path=self.db_path)
+        proxy_url = get_setting("HOSTED_PROXY_URL", default="", db_path=self.db_path)
+        ollama_host = get_setting("OLLAMA_HOST", default=DEFAULT_OLLAMA_HOST, db_path=self.db_path)
+        ollama_model = get_setting("OLLAMA_MODEL", default=DEFAULT_OLLAMA_MODEL, db_path=self.db_path)
+
+        turn_req = ChatTurnRequest(
+            request_id=f"req_{uuid.uuid4().hex[:12]}",
+            user_prompt=prompt_text,
+            mode=self.active_mode,
+            messages=[
+                {"role": str(m["role"]), "content": str(m.get("content_md") or "")}
+                for m in prior_chain
+            ],
+            memory_context=mem_context,
+            attachments=list(user_msg.get("attachments") or []),
+            route_preference=route_pref,
+            byok_provider=byok_prov,
+            model_override=ollama_model if route_pref in ("auto", "ollama_lan") else None,
+            proxy_url=proxy_url or None,
+            ollama_host=ollama_host,
+            include_audit=(self.active_mode != "standard"),
+            guardrail=guardrail,
+            chat_id=chat_id,
+            message_id=assistant_id,
+        )
+
+        buffer_chunks: list[str] = []
+        meta_info: dict[str, Any] = {}
+        usage_info: dict[str, Any] = {}
+        audit_info: dict[str, Any] | None = None
+        err_info: dict[str, Any] | None = None
+        finish_reason = "stop"
+        last_frame_ts = time.monotonic()
+
+        async for event in self.router.stream_turn(
+            turn_req,
+            prior_claims=combined_priors,
+            contradiction_detected=c_detected,
+            contradiction_note=c_note,
+            cancel_event=self.stream_cancel_event,
+        ):
+            if event.event == "meta":
+                meta_info = dict(event.data)
+            elif event.event == "delta":
+                buffer_chunks.append(str(event.data.get("text") or ""))
+                now_ts = time.monotonic()
+                if now_ts - last_frame_ts >= STREAM_FRAME_INTERVAL_S:
+                    last_frame_ts = now_ts
+                    update_message(
+                        assistant_id,
+                        content_md="".join(buffer_chunks),
+                        status="streaming",
+                        db_path=self.db_path,
+                    )
+                    self.render()
+            elif event.event == "audit":
+                audit_info = dict(event.data)
+            elif event.event == "usage":
+                usage_info = dict(event.data)
+            elif event.event == "error":
+                err_info = dict(event.data)
+            elif event.event == "done":
+                finish_reason = str(event.data.get("finish_reason", "stop"))
+
+        final_text = "".join(buffer_chunks).strip()
+        if err_info and not final_text:
+            final_text = f"⚠️ **{err_info.get('code', 'ERROR')}:** {err_info.get('message', 'Request failed.')}"
+            final_status = "error"
+        elif finish_reason == "cancelled":
+            final_status = "stopped"
+            if not final_text:
+                final_text = "*(Generation stopped)*"
+        else:
+            final_status = "complete"
+
+        finalized = update_message(
+            assistant_id,
+            content_md=final_text,
+            status=final_status,
+            error_code=str(err_info.get("code")) if err_info else None,
+            route=str(meta_info.get("route") or route_pref),
+            provider=str(meta_info.get("provider") or ""),
+            model_id=str(meta_info.get("model_id") or ""),
+            prompt_hash=meta_info.get("prompt_hash"),
+            schema_hash=meta_info.get("schema_hash"),
+            ttft_ms=usage_info.get("ttft_ms"),
+            latency_ms=usage_info.get("latency_ms"),
+            prompt_tokens=int(usage_info.get("prompt_tokens") or 0),
+            completion_tokens=int(usage_info.get("completion_tokens") or 0),
+            db_path=self.db_path,
+        )
+
+        if audit_info and all(
+            k in audit_info
+            for k in (
+                "steelman",
+                "hidden_assumption",
+                "logical_flaw_or_bias",
+                "opposing_tradition",
+                "blunt_counter_argument",
+                "falsification_test",
+                "uncomfortable_question",
+            )
+        ):
+            upsert_message_audit(
+                assistant_id,
+                audit_info,
+                contradiction_detected=bool(audit_info.get("contradiction_detected", c_detected)),
+                contradiction_memory_id=c_mem_id,
+                contradiction_note=str(audit_info.get("contradiction_note") or c_note),
+                energy_guardrail_active=bool(guardrail and guardrail.triggered),
+                is_offline_fallback=bool(meta_info.get("is_offline_fallback", False)),
+                db_path=self.db_path,
+            )
+
+        # Extract memory AFTER contradiction check so current turn never self-contradicts
+        maybe_extract_turn_memory(
+            prompt_text,
+            workspace_id="default",
+            source_chat_id=chat_id,
+            source_message_id=str(user_msg["id"]),
+            db_path=self.db_path,
+        )
+
+        self.is_streaming = False
+        self.stream_cancel_event = None
+        self.render()
+        return finalized
+
+    # ------------------------------------------------------------------
+    # Memory Vault, Keystore, Billing & Privacy Handlers
+    # ------------------------------------------------------------------
+
+    def toggle_workspace_memory(self, opt_in: bool) -> None:
+        set_workspace_memory_opt_in(opt_in, workspace_id="default", db_path=self.db_path)
+        self.show_toast("Workspace memory enabled" if opt_in else "Workspace memory disabled (strict private mode)")
+
+    def handle_add_manual_memory(self) -> None:
+        txt = (self.manual_memory_input.value or "").strip()
+        if not txt:
+            return
+        try:
+            add_memory(txt, workspace_id="default", kind="semantic", is_pinned=True, db_path=self.db_path)
+            self.manual_memory_input.value = ""
+            self.show_toast("Pinned commitment saved to local SQLite memory")
+        except ValueError as exc:
+            self.show_toast(str(exc))
+
+    def handle_pin_memory(self, memory_id: str, pinned: bool) -> None:
+        update_memory(memory_id, is_pinned=pinned, db_path=self.db_path)
+        self.render()
+
+    def handle_delete_memory(self, memory_id: str) -> None:
+        delete_memory(memory_id, db_path=self.db_path)
+        self.render()
+
+    def handle_wipe_memories(self) -> None:
+        removed = wipe_workspace_memories("default", db_path=self.db_path)
+        self.show_toast(f"Wiped {removed} workspace memories")
+
+    def _save_route_pref(self, route: str) -> None:
+        set_setting("ROUTE_PREFERENCE", route, db_path=self.db_path)
+        self.render()
+
+    def save_byok_key_from_ui(self) -> None:
+        prov = str(self.byok_provider_dropdown.value or "openai")
+        raw_key = (self.byok_key_input.value or "").strip()
+        if not raw_key:
+            self.show_toast("Paste an API key first")
+            return
+        self.keystore.set_byok_key(prov, raw_key)
+        self.byok_key_input.value = ""
+        set_setting("BYOK_PROVIDER", prov, db_path=self.db_path)
+        self.show_toast(f"{prov.title()} key stored in OS Secure Keystore (never in SQLite)")
+
+    def clear_byok_key(self, provider: str) -> None:
+        self.keystore.delete_byok_key(provider)
+        self.show_toast(f"Removed {provider.title()} key from OS Keystore")
+
+    def save_ollama_settings(self) -> None:
+        host = resolve_ollama_host(self.host_input.value)
+        model = resolve_ollama_model(self.model_input.value)
+        proxy = (self.proxy_url_input.value or "").strip().rstrip("/")
+        self.host_input.value = host
+        self.model_input.value = model
+        set_setting("OLLAMA_HOST", host, db_path=self.db_path)
+        set_setting("OLLAMA_MODEL", model, db_path=self.db_path)
+        set_setting("HOSTED_PROXY_URL", proxy, db_path=self.db_path)
+        self.ollama_status_message = f"Saved · Ollama={host} ({model})" + (f" · Proxy={proxy}" if proxy else "")
+        self.render()
+
+    def check_ollama_ping(self) -> None:
+        ok, detail = ping_ollama(self.host_input.value, timeout=1.8)
+        self.ollama_status_message = detail
+        self.show_toast(detail if ok else f"Offline fallback ready · {detail}")
+
+    def handle_play_subscribe(self, product_id: str) -> dict[str, Any]:
+        res = self.billing.purchase_subscription(product_id, db_path=self.db_path)
+        self.show_toast(str(res.get("message") or f"Subscription status: {res.get('status')}"))
+        return res
+
+    def handle_export_full_zip(self) -> Path:
+        out_path = self.db_path.resolve().parent / "exports" / "dialectic_os_data_export.zip"
+        export_full_user_data_zip(out_path, db_path=self.db_path)
+        self.show_toast(f"Exported portable ZIP archive: {out_path.name}")
+        return out_path
+
+    def handle_wipe_all_data(self) -> None:
+        self.keystore.wipe_all_secrets()
+        wipe_all_user_data(self.db_path, reseed_research_defaults=False)
+        self.active_chat_id = None
+        self.onboarding_completed = False
+        self.active_overlay = None
+        self.show_toast("All local chats, memories, usage logs, and OS keystore tokens deleted.")
+
+    # ------------------------------------------------------------------
+    # Secondary Epistemic Lab Handlers (v1 / AGENTS.md Backwards Compat)
+    # ------------------------------------------------------------------
+
+    def _toggle_guide(self) -> None:
         self.guide_expanded = not self.guide_expanded
         self.render()
 
+    def _toggle_settings(self) -> None:
+        self.settings_expanded = not self.settings_expanded
+        self.active_overlay = "settings" if self.settings_expanded else None
+        self.render()
+
+    def select_view(self, index: int) -> None:
+        self.selected_index = int(index)
+        self.epistemic_lab_open = True
+        self.active_overlay = None
+        self.render()
+
+    def build_navigation_rail(self) -> ft.NavigationRail:
+        return ft.NavigationRail(
+            selected_index=self.selected_index,
+            label_type=ft.NavigationRailLabelType.ALL,
+            min_width=84,
+            on_change=lambda e: self.select_view(int(e.control.selected_index or 0)),
+            destinations=[
+                ft.NavigationRailDestination(icon=ft.Icons.BOLT_OUTLINED, selected_icon=ft.Icons.BOLT, label="Critique"),
+                ft.NavigationRailDestination(icon=ft.Icons.INSIGHTS_OUTLINED, selected_icon=ft.Icons.INSIGHTS, label="Stats"),
+                ft.NavigationRailDestination(icon=ft.Icons.CHECKLIST_OUTLINED, selected_icon=ft.Icons.CHECKLIST, label="Habits"),
+                ft.NavigationRailDestination(icon=ft.Icons.ACCOUNT_TREE_OUTLINED, selected_icon=ft.Icons.ACCOUNT_TREE, label="Roadmap"),
+            ],
+        )
+
+    def build_navigation_bar(self) -> ft.NavigationBar:
+        return ft.NavigationBar(
+            selected_index=self.selected_index,
+            on_change=lambda e: self.select_view(int(e.control.selected_index or 0)),
+            destinations=[
+                ft.NavigationBarDestination(icon=ft.Icons.BOLT_OUTLINED, selected_icon=ft.Icons.BOLT, label="Critique"),
+                ft.NavigationBarDestination(icon=ft.Icons.INSIGHTS_OUTLINED, selected_icon=ft.Icons.INSIGHTS, label="Stats"),
+                ft.NavigationBarDestination(icon=ft.Icons.CHECKLIST_OUTLINED, selected_icon=ft.Icons.CHECKLIST, label="Habits"),
+                ft.NavigationBarDestination(icon=ft.Icons.ACCOUNT_TREE_OUTLINED, selected_icon=ft.Icons.ACCOUNT_TREE, label="Roadmap"),
+            ],
+        )
+
+    def build_active_view(self) -> ft.ListView:
+        pal = self._palette()
+        if self.selected_index == 1:
+            return build_lab_daily_stats_view(self, pal)
+        if self.selected_index == 2:
+            return build_lab_habits_view(self, pal)
+        if self.selected_index == 3:
+            return build_lab_roadmap_view(self, pal)
+        return build_lab_critique_view(self, pal)
+
     def load_preset_claim(self, preset: dict[str, str], auto_run: bool = False) -> None:
-        """Populate the claim input from a 1-click starter chip."""
-        self.claim_input.value = preset["claim"]
-        self.domain_dropdown.value = preset["domain"]
-        self.critique_energy_dropdown.value = preset["energy"]
-        self.status_banner_text = ""
+        self.claim_input.value = preset.get("claim", "")
+        self.domain_dropdown.value = preset.get("domain", "general")
         if auto_run:
             self.execute_critique()
         else:
             self.render()
 
-    def clear_claim_input(self, _: Any = None) -> None:
+    def clear_claim_input(self) -> None:
         self.claim_input.value = ""
-        self.status_banner_text = ""
         self.render()
 
-    def save_ollama_settings(self, _: Any = None) -> None:
-        self.ollama_host = resolve_ollama_host(self.host_input.value)
-        self.ollama_model = resolve_ollama_model(self.model_input.value)
-        self.host_input.value = self.ollama_host
-        self.model_input.value = self.ollama_model
-        set_setting("OLLAMA_HOST", self.ollama_host, db_path=self.db_path)
-        set_setting("OLLAMA_MODEL", self.ollama_model, db_path=self.db_path)
-        self.ping_status_text = f"Saved endpoint: {self.ollama_host} ({self.ollama_model})"
-        self.render()
-
-    def test_ollama_connection(self, _: Any = None) -> None:
-        candidate = resolve_ollama_host(self.host_input.value)
-        ok, msg = ping_ollama(candidate, timeout=2.0)
-        prefix = "ONLINE" if ok else "OFFLINE (Deterministic local engine active)"
-        self.ping_status_text = f"{prefix} — {msg}"
-        self.render()
-
-    def _on_critique_energy_change(self, _: Any = None) -> None:
-        self.render()
-
-    def execute_critique(self, _: Any = None, force_offline: bool = False) -> CritiqueOutcome | None:
+    def execute_critique(self, force_offline: bool = False) -> CritiqueOutcome | None:
         claim = (self.claim_input.value or "").strip()
         if not claim:
-            self.status_banner_text = (
-                "Type a claim into the box below (or click one of the 'Try ...' preset buttons) "
-                "before running an adversarial critique."
-            )
-            self.render()
             return None
-
-        self.status_banner_text = ""
-        energy = self.critique_energy_dropdown.value or "medium"
-        domain = self.domain_dropdown.value or "general"
-        guardrail = self._current_guardrail(energy_override=energy)
-        past_rows = list_critiques(limit=15, db_path=self.db_path)
-        prior_claims = [str(r["claim_text"]) for r in past_rows if r.get("claim_text")]
+        domain = str(self.domain_dropdown.value or "general")
+        energy = str(self.energy_dropdown.value or "medium")
+        prior_claims = [str(c["claim_text"]) for c in list_critiques(limit=15, db_path=self.db_path)]
+        logs = list_daily_logs(limit=7, db_path=self.db_path)
+        sleep_h = float(logs[-1]["sleep_hours"]) if logs else 7.5
+        guardrail = evaluate_recovery_guardrail(energy, sleep_h, recent_logs=logs[:-1])
 
         outcome = generate_critique(
             claim_text=claim,
@@ -497,10 +1166,8 @@ class DialecticOSApp:
             energy_level=energy,
             prior_claims=prior_claims,
             guardrail=guardrail,
-            ollama_host=self.ollama_host,
-            model_id=self.ollama_model,
-            seed=42,
-            use_contradiction_memory=True,
+            ollama_host=get_setting("OLLAMA_HOST", default=DEFAULT_OLLAMA_HOST, db_path=self.db_path),
+            model_id=get_setting("OLLAMA_MODEL", default=DEFAULT_OLLAMA_MODEL, db_path=self.db_path),
             force_offline=force_offline,
         )
         insert_critique(
@@ -515,1220 +1182,652 @@ class DialecticOSApp:
             is_offline_fallback=outcome.is_offline_fallback,
             db_path=self.db_path,
         )
-        self.latest_outcome = outcome
+        self.last_outcome = outcome
         self.render()
         return outcome
 
-    def save_daily_telemetry(self, _: Any = None) -> None:
+    def save_daily_telemetry(self) -> None:
         try:
-            focus_mins = max(int(float(self.log_focus_input.value or "0")), 0)
-            sleep_hrs = max(float(self.log_sleep_input.value or "7.5"), 0.0)
+            focus = int(float(self.log_focus_input.value or 0))
+            sleep_h = float(self.log_sleep_input.value or 7.5)
         except ValueError:
-            self.status_banner_text = "Focus minutes and sleep hours must be valid numbers."
-            self.render()
             return
-
-        energy = self.log_energy_dropdown.value or "medium"
         upsert_daily_log(
             log_date=date.today().isoformat(),
-            energy_level=energy,
-            focus_minutes=focus_mins,
+            energy_level=str(self.log_energy_dropdown.value or "medium"),
+            focus_minutes=focus,
             discomfort_rep_done=bool(self.log_discomfort_switch.value),
-            sleep_hours=sleep_hrs,
-            notes=self.log_notes_input.value or "",
+            sleep_hours=sleep_h,
+            notes=str(self.log_notes_input.value or ""),
             db_path=self.db_path,
         )
-        self.critique_energy_dropdown.value = energy
-        self.status_banner_text = ""
         self.render()
 
     def handle_habit_toggle(self, habit_id: int, completed: bool) -> None:
-        toggle_trait_habit(
-            habit_id=habit_id,
-            completed=completed,
-            today_date=date.today().isoformat(),
-            db_path=self.db_path,
-        )
+        toggle_trait_habit(habit_id, completed, db_path=self.db_path)
         self.render()
 
-    def handle_add_habit(self, _: Any = None) -> None:
+    def handle_add_habit(self) -> None:
         title = (self.new_habit_title.value or "").strip()
-        protocol = (self.new_habit_protocol.value or "").strip()
+        proto = (self.new_habit_protocol.value or "").strip()
         cue = (self.new_habit_cue.value or "").strip()
-        if not title or not protocol or not cue:
-            self.status_banner_text = "Habit title, behavioral protocol, and anti-sycophancy cue are required."
-            self.render()
+        if not (title and proto and cue):
             return
-
         add_trait_habit(
             title=title,
-            trait_category=self.new_habit_category.value or "Cognitive Rigor",
-            protocol=protocol,
+            trait_category=str(self.new_habit_category.value or "Cognitive Rigor"),
+            protocol=proto,
             anti_sycophancy_cue=cue,
             db_path=self.db_path,
         )
         self.new_habit_title.value = ""
         self.new_habit_protocol.value = ""
         self.new_habit_cue.value = ""
-        self.status_banner_text = ""
         self.render()
 
     def set_roadmap_filter(self, track: str) -> None:
-        self.roadmap_track_filter = track
+        self.roadmap_filter = track
         self.render()
 
-    def cycle_roadmap_status(self, node_id: int, next_status: str) -> None:
-        update_roadmap_node_status(node_id=node_id, status=next_status, db_path=self.db_path)
+    def cycle_roadmap_status(self, node_id: int, status: str) -> None:
+        update_roadmap_node_status(node_id, status, db_path=self.db_path)
         self.render()
 
-    # --- Top Bar & Quick Guide ---
+    # ------------------------------------------------------------------
+    # Conversational View Builders (Top Bar, Chat Feed, Composer)
+    # ------------------------------------------------------------------
 
-    def _build_top_bar(self) -> ft.Control:
-        guardrail = self._current_guardrail(self.critique_energy_dropdown.value)
-        guardrail_badge = (
-            _badge("RECOVERY GUARDRAIL ACTIVE", ACCENT_AMBER)
-            if guardrail.triggered
-            else _badge("FULL DIALECTIC READY", ACCENT_EMERALD)
-        )
-        host_badge = _badge(f"{self.ollama_model} @ {self.ollama_host}", ACCENT_CYAN)
+    def _build_top_bar(self, pal: ThemePalette) -> ft.Container:
+        mode_label, mode_color = MODE_BADGE_META.get(self.active_mode, ("Adversary", pal.adversary))
+        route_pref = get_setting("ROUTE_PREFERENCE", default="auto", db_path=self.db_path)
+        route_short = {
+            "auto": "Auto",
+            "hosted_proxy": "Cloud",
+            "byok": "BYOK",
+            "ollama_lan": "LAN",
+            "offline_fallback": "Local",
+        }.get(route_pref, "Auto")
 
-        icon_path = Path(__file__).resolve().parent / "assets" / "icon.png"
-        brand_emblem: ft.Control = (
-            ft.Image(
-                src="icon.png",
-                width=36,
-                height=36,
-                border_radius=8,
-                error_content=ft.Icon(ft.Icons.SHIELD, color=ACCENT_CYAN, size=26),
-            )
-            if icon_path.exists()
-            else ft.Icon(ft.Icons.SHIELD, color=ACCENT_CYAN, size=26)
-        )
-
-        header_row = ft.Row(
-            controls=[
-                ft.Row(
-                    controls=[
-                        brand_emblem,
-                        ft.Column(
-                            controls=[
-                                ft.Text(
-                                    "DIALECTIC OS",
-                                    size=17,
-                                    weight=ft.FontWeight.BOLD,
-                                    color=TEXT_PRIMARY,
-                                ),
-                                ft.Text(
-                                    "Anti-Sycophancy & Energy-Gated Epistemic Engine",
-                                    size=11,
-                                    color=TEXT_MUTED,
-                                ),
-                            ],
-                            spacing=1,
-                        ),
-                    ],
-                    spacing=10,
-                ),
-                ft.Row(
-                    controls=[
-                        guardrail_badge,
-                        host_badge,
-                        ft.IconButton(
-                            icon=ft.Icons.HELP_OUTLINE,
-                            icon_color=ACCENT_CYAN,
-                            tooltip="Quick Start Guide: How to use DIALECTIC OS",
-                            on_click=self._toggle_guide,
-                        ),
-                        ft.IconButton(
-                            icon=ft.Icons.SETTINGS,
-                            icon_color=TEXT_PRIMARY,
-                            tooltip="Configure Linux/Tailscale OLLAMA_HOST",
-                            on_click=self._toggle_settings,
-                        ),
-                    ],
-                    spacing=6,
-                    wrap=True,
-                ),
+        mode_pill = ft.PopupMenuButton(
+            tooltip="Switch reasoning persona",
+            items=[
+                ft.PopupMenuItem(
+                    content=PERSONA_LABELS[m],
+                    on_click=lambda _, target=m: self.set_active_mode(target),
+                )
+                for m in CHAT_MODES
             ],
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            wrap=True,
+            content=ft.Container(
+                padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+                border_radius=18,
+                bgcolor=pal.elevated,
+                border=ft.Border.all(1, pal.border_strong),
+                content=ft.Row(
+                    spacing=7,
+                    tight=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=[
+                        ft.Container(width=8, height=8, border_radius=4, bgcolor=mode_color),
+                        ft.Text(mode_label, size=12.5, weight=ft.FontWeight.W_600, color=pal.text_primary),
+                        ft.Text(f"· {route_short}", size=11, color=pal.text_muted),
+                        ft.Icon(ft.Icons.KEYBOARD_ARROW_DOWN_ROUNDED, size=16, color=pal.text_muted),
+                    ],
+                ),
+            ),
         )
-
-        controls: list[ft.Control] = [header_row]
-
-        if self.guide_expanded:
-            controls.append(
-                _card_container(
-                    ft.Column(
-                        controls=[
-                            ft.Row(
-                                controls=[
-                                    ft.Text(
-                                        "Quick-Start Operator Guide",
-                                        size=14,
-                                        weight=ft.FontWeight.BOLD,
-                                        color=ACCENT_CYAN,
-                                    ),
-                                    ft.OutlinedButton(
-                                        content="Close Guide",
-                                        on_click=self._toggle_guide,
-                                    ),
-                                ],
-                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                            ),
-                            ft.Text(
-                                "1. Critique Tab: Type any plan/hypothesis (or click a 'Try ...' sample chip) and press 'Execute Adversarial Critique'. Works offline immediately, or live with Ollama (temperature=0).\n"
-                                "2. Daily Stats Tab: Log today's energy, focus minutes, and sleep. On 'Low' energy days, your focus target automatically scales to 60% (108m) so you recover without losing consistency.\n"
-                                "3. Trait Forge Tab: Check off your 6 daily composure habits — checking a box recalculates today's 0-100 Consistency Score live.\n"
-                                "4. Roadmap Tab: Track mastery across 12 Systems & AI/ML engineering nodes with Pros, Cons, and proof-of-work artifacts.",
-                                size=12,
-                                color=TEXT_PRIMARY,
-                            ),
-                        ],
-                        spacing=8,
-                    ),
-                    border_color=ACCENT_CYAN,
-                    accent_left=ACCENT_CYAN,
-                    bgcolor=BG_ELEVATED,
-                    padding=14,
-                )
-            )
-
-        if self.settings_expanded:
-            controls.append(
-                _card_container(
-                    ft.Column(
-                        controls=[
-                            ft.Text(
-                                "Cross-Device Ollama Endpoint (Ubuntu Localhost / Android LAN / Tailscale)",
-                                size=13,
-                                weight=ft.FontWeight.W_600,
-                                color=ACCENT_CYAN,
-                            ),
-                            ft.Row(
-                                controls=[
-                                    self.host_input,
-                                    self.model_input,
-                                ],
-                                spacing=10,
-                            ),
-                            ft.Row(
-                                controls=[
-                                    ft.FilledButton(
-                                        content="Save Endpoint",
-                                        icon=ft.Icons.SAVE,
-                                        on_click=self.save_ollama_settings,
-                                    ),
-                                    ft.OutlinedButton(
-                                        content="Ping Host",
-                                        icon=ft.Icons.WIFI,
-                                        on_click=self.test_ollama_connection,
-                                    ),
-                                ],
-                                wrap=True,
-                                spacing=10,
-                            ),
-                            ft.Text(self.ping_status_text, size=12, color=TEXT_MUTED),
-                        ],
-                        spacing=10,
-                    ),
-                    border_color=ACCENT_CYAN,
-                    accent_left=ACCENT_CYAN,
-                    bgcolor=BG_ELEVATED,
-                    padding=14,
-                )
-            )
-
-        if self.status_banner_text:
-            controls.append(
-                _card_container(
-                    ft.Row(
-                        controls=[
-                            ft.Icon(ft.Icons.LIGHTBULB_OUTLINE, color=ACCENT_AMBER, size=18),
-                            ft.Text(self.status_banner_text, size=12, color=ACCENT_AMBER, expand=True),
-                        ],
-                        spacing=8,
-                    ),
-                    border_color=ACCENT_AMBER,
-                    accent_left=ACCENT_AMBER,
-                    bgcolor=BG_ELEVATED,
-                    padding=10,
-                )
-            )
 
         return ft.Container(
-            content=ft.Column(controls=controls, spacing=10),
-            padding=ft.Padding.symmetric(horizontal=22, vertical=12),
-            bgcolor=BG_SURFACE,
-            border=ft.Border.only(bottom=ft.BorderSide(1, BORDER_SUBTLE)),
-        )
-
-    # --- View 0: Critique Arena ---
-
-    def _build_critique_view(self) -> ft.ListView:
-        energy = self.critique_energy_dropdown.value or "medium"
-        guardrail = self._current_guardrail(energy_override=energy)
-
-        blocks: list[ft.Control] = [
-            _hero_banner(
-                icon=ft.Icons.PSYCHOLOGY,
-                title="Adversarial Critique Arena",
-                subtitle=(
-                    "Zero-flattery, temperature-0 schema-constrained dialectic critique "
-                    "with episodic contradiction audit and energy-gated recovery bounds."
-                ),
-                trailing=_badge("7-FIELD SCHEMA ENFORCED", ACCENT_CYAN, BG_CANVAS),
-                accent=ACCENT_CYAN,
-            ),
-        ]
-
-        if guardrail.triggered:
-            blocks.append(
-                _card_container(
-                    ft.Row(
-                        controls=[
-                            ft.Icon(ft.Icons.WARNING_AMBER, color=ACCENT_AMBER, size=24),
-                            ft.Column(
-                                controls=[
-                                    ft.Text(
-                                        f"Operational Recovery Gate Active ({guardrail.reason})",
-                                        size=13,
-                                        weight=ft.FontWeight.BOLD,
-                                        color=ACCENT_AMBER,
-                                    ),
-                                    ft.Text(guardrail.operational_directive, size=12, color=TEXT_PRIMARY),
-                                ],
-                                spacing=3,
-                                expand=True,
-                            ),
-                        ],
-                        spacing=12,
-                    ),
-                    border_color=ACCENT_AMBER,
-                    accent_left=ACCENT_AMBER,
-                    bgcolor=BG_ELEVATED,
-                )
-            )
-
-        preset_buttons: list[ft.Control] = [
-            ft.Text("Quick Presets:", size=12, weight=ft.FontWeight.W_600, color=TEXT_MUTED),
-        ]
-        for preset in SAMPLE_CLAIM_PRESETS:
-            preset_buttons.append(
-                ft.OutlinedButton(
-                    content=preset["label"],
-                    icon=ft.Icons.AUTO_AWESOME,
-                    on_click=lambda _, p=preset: self.load_preset_claim(p, auto_run=True),
-                )
-            )
-        preset_buttons.append(
-            ft.OutlinedButton(
-                content="Clear",
-                icon=ft.Icons.CLEAR,
-                on_click=self.clear_claim_input,
-            )
-        )
-
-        input_card = _card_container(
-            ft.Column(
+            height=54,
+            padding=ft.Padding.symmetric(horizontal=12),
+            bgcolor=pal.bg,
+            border=ft.Border.only(bottom=ft.BorderSide(1, pal.border)),
+            content=ft.Row(
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 controls=[
-                    ft.Row(controls=preset_buttons, wrap=True, spacing=8),
-                    ft.Row(controls=[self.claim_input]),
+                    ft.IconButton(
+                        icon=ft.Icons.MENU_ROUNDED,
+                        icon_size=20,
+                        icon_color=pal.text_primary,
+                        tooltip="Toggle threads drawer",
+                        on_click=lambda _: self.toggle_drawer(),
+                    ),
+                    mode_pill,
                     ft.Row(
+                        spacing=2,
+                        tight=True,
                         controls=[
-                            ft.Row(
-                                controls=[
-                                    self.domain_dropdown,
-                                    self.critique_energy_dropdown,
-                                ],
-                                wrap=True,
-                                spacing=12,
+                            ft.IconButton(
+                                icon=ft.Icons.LIGHT_MODE_OUTLINED if pal.is_dark else ft.Icons.DARK_MODE_OUTLINED,
+                                icon_size=18,
+                                icon_color=pal.text_secondary,
+                                tooltip=f"Theme: {self.theme_pref}",
+                                on_click=lambda _: self.cycle_theme(),
                             ),
-                            ft.FilledButton(
-                                content="Execute Adversarial Critique",
-                                icon=ft.Icons.PLAY_ARROW,
-                                bgcolor=ACCENT_CYAN,
-                                color=BG_CANVAS,
-                                on_click=self.execute_critique,
+                            ft.IconButton(
+                                icon=ft.Icons.PSYCHOLOGY_ALT_OUTLINED,
+                                icon_size=19,
+                                icon_color=pal.text_secondary,
+                                tooltip="Workspace Memory Vault",
+                                on_click=lambda _: self.open_overlay_panel("memory"),
+                            ),
+                            ft.IconButton(
+                                icon=ft.Icons.EDIT_SQUARE,
+                                icon_size=18,
+                                icon_color=pal.accent,
+                                tooltip="New Chat",
+                                on_click=lambda _: self.start_new_chat(),
                             ),
                         ],
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        wrap=True,
-                        spacing=12,
                     ),
                 ],
-                spacing=14,
-            )
+            ),
         )
-        blocks.append(input_card)
 
-        stored = list_critiques(limit=8, db_path=self.db_path)
-        active_claim_preview = ""
-        if self.latest_outcome is not None:
-            out = self.latest_outcome
-            c_dict = out.critique.model_dump()
-            active_claim_preview = (self.claim_input.value or "").strip() or (
-                str(stored[0]["claim_text"]) if stored else ""
-            )
-            meta_badges = [
-                _badge(
-                    "LOCAL DETERMINISTIC ENGINE" if out.is_offline_fallback else f"LIVE OLLAMA ({out.model_id})",
-                    ACCENT_AMBER if out.is_offline_fallback else ACCENT_EMERALD,
+    def _build_branch_switcher(self, msg: dict[str, Any], pal: ThemePalette) -> ft.Control | None:
+        total = int(msg.get("sibling_count", 1))
+        if total <= 1:
+            return None
+        idx = int(msg.get("sibling_index", 0))
+        siblings: list[str] = list(msg.get("sibling_ids") or [])
+        prev_id = siblings[idx - 1] if idx > 0 else None
+        next_id = siblings[idx + 1] if idx + 1 < total else None
+
+        return ft.Row(
+            spacing=2,
+            tight=True,
+            controls=[
+                ft.IconButton(
+                    icon=ft.Icons.CHEVRON_LEFT_ROUNDED,
+                    icon_size=15,
+                    disabled=prev_id is None,
+                    on_click=lambda _, pid=prev_id: self.navigate_branch(pid) if pid else None,
                 ),
-                _badge(f"MODE: {out.mode.upper()}", ACCENT_CYAN),
-                _badge(f"LATENCY: {out.latency_ms:.1f} ms", ACCENT_VIOLET),
-            ]
-            contradiction_banner = (
-                _card_container(
-                    ft.Row(
-                        controls=[
-                            ft.Icon(ft.Icons.GAVEL, color=ACCENT_CRIMSON, size=20),
-                            ft.Text(
-                                f"CONTRADICTION DETECTED: {out.contradiction_note}",
-                                size=12,
-                                weight=ft.FontWeight.W_600,
-                                color=ACCENT_CRIMSON,
-                                expand=True,
-                            ),
-                        ],
-                        spacing=8,
-                    ),
-                    border_color=ACCENT_CRIMSON,
-                    accent_left=ACCENT_CRIMSON,
-                    bgcolor=BG_ELEVATED,
-                    padding=12,
-                )
-                if out.contradiction_detected
-                else None
-            )
-        elif stored:
-            top = stored[0]
-            c_dict = top
-            active_claim_preview = str(top["claim_text"])
-            meta_badges = [
-                _badge(
-                    "STARTER EXAMPLE / LOCAL ENGINE" if top["is_offline_fallback"] else f"MODEL: {top['model_id']}",
-                    ACCENT_CYAN,
+                ft.Text(f"{idx + 1}/{total}", size=11, font_family="monospace", color=pal.text_muted),
+                ft.IconButton(
+                    icon=ft.Icons.CHEVRON_RIGHT_ROUNDED,
+                    icon_size=15,
+                    disabled=next_id is None,
+                    on_click=lambda _, nid=next_id: self.navigate_branch(nid) if nid else None,
                 ),
-                _badge(f"MODE: {str(top['mode']).upper()}", TEXT_MUTED),
+            ],
+        )
+
+    def _build_message_tile(self, msg: dict[str, Any], pal: ThemePalette) -> ft.Control:
+        mid = str(msg["id"])
+        role = str(msg["role"])
+        content = str(msg.get("content_md") or "")
+        branch_nav = self._build_branch_switcher(msg, pal)
+
+        if role == "user":
+            att_chips = [
+                ft.Container(
+                    padding=ft.Padding.symmetric(horizontal=8, vertical=4),
+                    border_radius=8,
+                    bgcolor=pal.elevated,
+                    content=ft.Text(
+                        f"{'🖼' if a['kind'] == 'image' else '📄'} {a['file_name']}",
+                        size=11.5,
+                        color=pal.text_secondary,
+                    ),
+                )
+                for a in (msg.get("attachments") or [])
             ]
-            contradiction_banner = (
-                _card_container(
-                    ft.Text(
-                        f"CONTRADICTION DETECTED: {top['contradiction_note']}",
-                        size=12,
-                        weight=ft.FontWeight.W_600,
-                        color=ACCENT_CRIMSON,
-                    ),
-                    border_color=ACCENT_CRIMSON,
-                    accent_left=ACCENT_CRIMSON,
-                    bgcolor=BG_ELEVATED,
-                    padding=12,
-                )
-                if top.get("contradiction_detected")
-                else None
-            )
-        else:
-            c_dict = None
-            meta_badges = []
-            contradiction_banner = None
+            footer_controls: list[ft.Control] = [
+                ft.IconButton(
+                    icon=ft.Icons.EDIT_OUTLINED,
+                    icon_size=14,
+                    icon_color=pal.text_muted,
+                    tooltip="Edit & branch prompt",
+                    on_click=lambda _, target=mid: self.begin_edit_and_branch(target),
+                ),
+                ft.IconButton(
+                    icon=ft.Icons.CONTENT_COPY_ROUNDED,
+                    icon_size=14,
+                    icon_color=pal.text_muted,
+                    tooltip="Copy prompt",
+                    on_click=lambda _, txt=content: self.copy_to_clipboard(txt),
+                ),
+            ]
+            if branch_nav is not None:
+                footer_controls.append(branch_nav)
 
-        if c_dict is not None:
-            field_specs: tuple[tuple[str, str, str, Any, dict[str, int]], ...] = (
-                ("1. STEELMAN RECONSTRUCTION", "steelman", ACCENT_CYAN, ft.Icons.SHIELD, {"xs": 12, "md": 6}),
-                ("2. HIDDEN ASSUMPTION", "hidden_assumption", ACCENT_AMBER, ft.Icons.LIGHTBULB_OUTLINE, {"xs": 12, "md": 6}),
-                ("3. COGNITIVE FLAW / BIAS", "logical_flaw_or_bias", ACCENT_CRIMSON, ft.Icons.WARNING_AMBER, {"xs": 12, "md": 6}),
-                ("4. OPPOSING TRADITION", "opposing_tradition", ACCENT_VIOLET, ft.Icons.SCIENCE, {"xs": 12, "md": 6}),
-                ("5. BLUNT COUNTER-ARGUMENT", "blunt_counter_argument", TEXT_PRIMARY, ft.Icons.GAVEL, {"xs": 12, "md": 6}),
-                ("6. EMPIRICAL FALSIFICATION TEST", "falsification_test", ACCENT_EMERALD, ft.Icons.FACT_CHECK, {"xs": 12, "md": 6}),
-                ("7. UNCOMFORTABLE QUESTION", "uncomfortable_question", ACCENT_AMBER, ft.Icons.QUESTION_MARK, {"xs": 12}),
-            )
-
-            grid_items: list[ft.Control] = []
-            for title, key, accent, icon_data, col_spec in field_specs:
-                is_spotlight = key == "uncomfortable_question"
-                panel = _card_container(
-                    ft.Column(
-                        controls=[
-                            ft.Row(
-                                controls=[
-                                    ft.Icon(icon_data, color=accent, size=16),
-                                    ft.Text(title, size=11, weight=ft.FontWeight.BOLD, color=accent),
-                                ],
-                                spacing=6,
-                            ),
-                            ft.Text(
-                                str(c_dict[key]),
-                                size=14 if is_spotlight else 13,
-                                weight=ft.FontWeight.W_600 if is_spotlight else ft.FontWeight.NORMAL,
-                                color=TEXT_PRIMARY,
-                            ),
-                        ],
-                        spacing=6,
-                    ),
-                    bgcolor=BG_ELEVATED,
-                    accent_left=accent,
-                    gradient=(
-                        ft.LinearGradient(
-                            colors=[BG_ELEVATED, BG_HERO_END],
-                            begin=ft.Alignment.CENTER_LEFT,
-                            end=ft.Alignment.CENTER_RIGHT,
-                        )
-                        if is_spotlight
-                        else None
-                    ),
-                    padding=14,
-                )
-                panel.col = col_spec
-                grid_items.append(panel)
-
-            envelope_controls: list[ft.Control] = [
-                ft.Row(
+            bubble = ft.Container(
+                padding=ft.Padding.symmetric(horizontal=15, vertical=11),
+                border_radius=18,
+                bgcolor=pal.user_bubble,
+                border=ft.Border.all(1, pal.border),
+                max_width=640,
+                content=ft.Column(
+                    spacing=6,
+                    tight=True,
                     controls=[
-                        ft.Text("Structured Dialectic Output", size=16, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
-                        ft.Row(controls=meta_badges, wrap=True, spacing=8),
+                        *( [ft.Row(spacing=6, wrap=True, controls=att_chips)] if att_chips else [] ),
+                        ft.Text(content, size=14, selectable=True, color=pal.text_primary),
                     ],
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                    wrap=True,
+                ),
+            )
+            return ft.Column(
+                spacing=2,
+                horizontal_alignment=ft.CrossAxisAlignment.END,
+                controls=[
+                    ft.Row(alignment=ft.MainAxisAlignment.END, controls=[bubble]),
+                    ft.Row(alignment=ft.MainAxisAlignment.END, spacing=0, controls=footer_controls),
+                ],
+            )
+
+        # Assistant Turn (left-aligned calm editorial flow)
+        if int(msg.get("is_flagged", 0)) == 1:
+            return ft.Container(
+                padding=10,
+                border_radius=10,
+                bgcolor=pal.surface,
+                border=ft.Border.all(1, pal.border),
+                content=ft.Text(
+                    "⚑ Response hidden after user report.",
+                    size=12,
+                    italic=True,
+                    color=pal.text_muted,
+                ),
+            )
+
+        is_stream = msg.get("status") == "streaming"
+        rich_body = render_rich_message_body(
+            content,
+            pal,
+            on_copy_code=lambda code_txt: self.copy_to_clipboard(code_txt, toast="Code block copied"),
+            is_streaming=is_stream,
+        )
+
+        stack_items: list[ft.Control] = [rich_body]
+        audit_data = msg.get("audit")
+        if audit_data:
+            stack_items.append(
+                build_collapsible_audit_drawer(
+                    mid,
+                    audit_data,
+                    pal,
+                    expanded=(mid in self.expanded_audits),
+                    on_toggle=self.toggle_audit_drawer,
+                )
+            )
+
+        if not is_stream:
+            action_controls: list[ft.Control] = [
+                ft.IconButton(
+                    icon=ft.Icons.CONTENT_COPY_ROUNDED,
+                    icon_size=15,
+                    icon_color=pal.text_muted,
+                    tooltip="Copy reply",
+                    on_click=lambda _, txt=content: self.copy_to_clipboard(txt),
+                ),
+                ft.IconButton(
+                    icon=ft.Icons.REFRESH_ROUNDED,
+                    icon_size=16,
+                    icon_color=pal.text_muted,
+                    tooltip="Regenerate branch",
+                    on_click=lambda _, target=mid: self.regenerate_assistant_turn(target),
+                ),
+                ft.IconButton(
+                    icon=ft.Icons.IOS_SHARE_ROUNDED,
+                    icon_size=15,
+                    icon_color=pal.text_muted,
+                    tooltip="Share PII-redacted card",
+                    on_click=lambda _, target=mid: self.share_redacted_turn(target),
+                ),
+                ft.IconButton(
+                    icon=ft.Icons.FLAG_OUTLINED,
+                    icon_size=15,
+                    icon_color=pal.text_muted,
+                    tooltip="Report inaccurate or offensive AI output",
+                    on_click=lambda _, target=mid: self.report_ai_message(target),
                 ),
             ]
-            if active_claim_preview:
-                envelope_controls.append(
-                    ft.Text(f"Audited Claim: \"{active_claim_preview}\"", size=12, color=TEXT_MUTED)
-                )
-            if contradiction_banner is not None:
-                envelope_controls.append(contradiction_banner)
-            envelope_controls.append(ft.ResponsiveRow(controls=grid_items, spacing=12, run_spacing=12))
-
-            blocks.append(_card_container(ft.Column(controls=envelope_controls, spacing=12)))
-
-        if stored:
-            history_rows = [
-                _card_container(
-                    ft.Column(
-                        controls=[
-                            ft.Row(
-                                controls=[
-                                    _badge(str(row["logical_flaw_or_bias"]), ACCENT_CRIMSON),
-                                    _badge(str(row["context_domain"]), ACCENT_VIOLET),
-                                    _badge(f"energy: {row['energy_level']}", ACCENT_CYAN),
-                                ],
-                                spacing=6,
-                                wrap=True,
-                            ),
-                            ft.Text(str(row["claim_text"]), size=12, color=TEXT_PRIMARY),
-                        ],
-                        spacing=6,
-                    ),
-                    bgcolor=BG_ELEVATED,
-                    padding=12,
-                )
-                for row in stored[:5]
-            ]
-            blocks.append(
-                _card_container(
-                    ft.Column(
-                        controls=[
-                            ft.Row(
-                                controls=[
-                                    ft.Icon(ft.Icons.HISTORY, color=ACCENT_CYAN, size=18),
-                                    ft.Text("Recent Critique Ledger (Episodic Contradiction Memory)", size=15, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
-                                ],
-                                spacing=8,
-                            ),
-                            *history_rows,
-                        ],
-                        spacing=10,
+            if branch_nav is not None:
+                action_controls.append(branch_nav)
+            if msg.get("route"):
+                lat = f" · {int(msg['latency_ms'])}ms" if msg.get("latency_ms") is not None else ""
+                action_controls.append(
+                    ft.Text(
+                        f"{msg.get('provider') or msg['route']}{lat}",
+                        size=10.5,
+                        color=pal.text_muted,
+                        font_family="monospace",
                     )
                 )
-            )
-
-        return ft.ListView(controls=blocks, spacing=16, padding=ft.Padding.all(22), expand=True)
-
-    # --- View 1: Daily Stats & Visual Telemetry ---
-
-    def _build_vertical_focus_chart(self, series: list[dict[str, Any]]) -> ft.Control:
-        """Render a native Flet vertical column chart of 7-day focus minutes & consistency scores."""
-        if not series:
-            return ft.Text("No daily logs recorded yet.", size=12, color=TEXT_MUTED)
-
-        max_minutes = max(max(int(p["focus_minutes"]) for p in series), 200)
-        max_bar_px = 145.0
-        energy_colors = {
-            "high": ACCENT_EMERALD,
-            "medium": ACCENT_CYAN,
-            "low": ACCENT_AMBER,
-        }
-
-        bar_columns: list[ft.Control] = []
-        for point in series:
-            mins = int(point["focus_minutes"])
-            lvl = str(point["energy_level"]).lower()
-            score = float(point["consistency_score"])
-            bar_color = energy_colors.get(lvl, ACCENT_CYAN)
-            bar_h = max(round((mins / max_minutes) * max_bar_px, 1), 10.0)
-            short_date = str(point["log_date"])[-5:]  # MM-DD
-
-            bar_stack = ft.Container(
-                content=ft.Column(
-                    controls=[
-                        ft.Container(
-                            height=max_bar_px - bar_h,
-                        ),
-                        ft.Container(
-                            height=bar_h,
-                            border_radius=ft.BorderRadius.only(top_left=6, top_right=6, bottom_left=2, bottom_right=2),
-                            gradient=ft.LinearGradient(
-                                colors=[bar_color, BG_HERO_END],
-                                begin=ft.Alignment.TOP_CENTER,
-                                end=ft.Alignment.BOTTOM_CENTER,
-                            ),
-                            border=ft.Border.all(1, bar_color),
-                        ),
-                    ],
-                    spacing=0,
-                ),
-                height=max_bar_px,
-                width=42,
-                bgcolor=BG_ELEVATED,
-                border_radius=6,
-            )
-
-            bar_columns.append(
-                ft.Column(
-                    controls=[
-                        ft.Text(f"{mins}m", size=11, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
-                        ft.Text(f"{score:.0f}pt", size=10, color=bar_color),
-                        bar_stack,
-                        ft.Text(short_date, size=11, color=TEXT_MUTED),
-                        _badge(lvl[:3].upper(), bar_color),
-                    ],
-                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                    spacing=4,
-                    expand=True,
+            stack_items.append(
+                ft.Row(
+                    spacing=2,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    controls=action_controls,
                 )
             )
 
-        legend_row = ft.Row(
-            controls=[
-                _badge("HIGH ENERGY (180m target)", ACCENT_EMERALD),
-                _badge("MEDIUM ENERGY (180m target)", ACCENT_CYAN),
-                _badge("LOW ENERGY (108m / 0.60x target)", ACCENT_AMBER),
-            ],
-            wrap=True,
-            spacing=8,
-        )
-
-        return ft.Column(
-            controls=[
-                legend_row,
+        if self.expanded_action_menu_msg_id == mid:
+            stack_items.append(
                 ft.Container(
-                    content=ft.Row(
-                        controls=bar_columns,
-                        alignment=ft.MainAxisAlignment.SPACE_AROUND,
-                        vertical_alignment=ft.CrossAxisAlignment.END,
-                    ),
-                    padding=ft.Padding.symmetric(horizontal=8, vertical=12),
-                    bgcolor=BG_CANVAS,
+                    padding=8,
                     border_radius=10,
-                    border=ft.Border.all(1, BORDER_SUBTLE),
-                ),
-            ],
-            spacing=12,
+                    bgcolor=pal.elevated,
+                    border=ft.Border.all(1, pal.border_strong),
+                    content=ft.Row(
+                        spacing=8,
+                        wrap=True,
+                        controls=[
+                            ft.OutlinedButton(content="Copy Markdown", on_click=lambda _, t=content: self.copy_to_clipboard(t)),
+                            ft.OutlinedButton(content="Regenerate", on_click=lambda _, target=mid: self.regenerate_assistant_turn(target)),
+                            ft.OutlinedButton(content="Share Redacted", on_click=lambda _, target=mid: self.share_redacted_turn(target)),
+                            ft.OutlinedButton(content="Report AI Output", on_click=lambda _, target=mid: self.report_ai_message(target)),
+                        ],
+                    ),
+                )
+            )
+
+        # Wrap assistant reply in GestureDetector for mobile long-press & swipe quick-actions
+        return ft.GestureDetector(
+            on_long_press=lambda _, target=mid: self.toggle_message_action_sheet(target),
+            on_pan_end=lambda _, target=mid: self.toggle_message_action_sheet(target),
+            content=ft.Container(
+                padding=ft.Padding.symmetric(vertical=4),
+                content=ft.Column(spacing=8, tight=True, controls=stack_items),
+            ),
         )
 
-    def _build_daily_stats_view(self) -> ft.ListView:
-        logs = list_daily_logs(limit=14, db_path=self.db_path)
-        latest = logs[-1] if logs else {
-            "log_date": date.today().isoformat(),
-            "energy_level": "medium",
-            "focus_minutes": 0,
-            "focus_target_minutes": DEFAULT_FOCUS_TARGET_MINUTES,
-            "consistency_score": 0.0,
-            "sleep_hours": 7.5,
-        }
-        score_val = float(latest["consistency_score"])
-        rolling_7d = rolling_focus_average(logs, window=7)
-        streak = compute_discomfort_streak(logs)
-        guardrail = self._current_guardrail()
-        eff_target = effective_focus_target(
-            int(latest.get("focus_target_minutes", DEFAULT_FOCUS_TARGET_MINUTES)),
-            str(latest.get("energy_level", "medium")),
+    def build_chat_feed_view(self, pal: ThemePalette) -> ft.ListView:
+        messages = (
+            get_active_branch_messages(self.active_chat_id, db_path=self.db_path)
+            if self.active_chat_id
+            else []
         )
-        critiques = list_critiques(limit=100, db_path=self.db_path)
-        flaw_counts = count_cognitive_flaws(critiques)
 
-        kpi_specs = [
-            (
-                _radial_ring_gauge(score_val / 100.0, f"{score_val:.0f}", ACCENT_CYAN),
-                "CONSISTENCY SCORE",
-                f"{score_val:.1f} / 100",
-                f"Target: {eff_target:.0f}m ({'0.60x low-energy' if latest['energy_level'] == 'low' else '1.0x nominal'})",
-                ACCENT_CYAN,
-            ),
-            (
-                _radial_ring_gauge(rolling_7d / 180.0, f"{rolling_7d:.0f}m", ACCENT_EMERALD),
-                "7-DAY ROLLING FOCUS",
-                f"{rolling_7d:.1f} min",
-                "Trailing 7-day mean execution",
-                ACCENT_EMERALD,
-            ),
-            (
-                _radial_ring_gauge(min(streak / 7.0, 1.0), f"{streak}d", ACCENT_AMBER),
-                "DISCOMFORT STREAK",
-                f"{streak} days",
-                "Contiguous high-friction reps",
-                ACCENT_AMBER,
-            ),
-            (
-                _radial_ring_gauge(
-                    0.35 if guardrail.triggered else 1.0,
-                    "GATE" if guardrail.triggered else "OK",
-                    ACCENT_CRIMSON if guardrail.triggered else ACCENT_EMERALD,
-                ),
-                "RECOVERY GUARDRAIL",
-                "GATED" if guardrail.triggered else "NOMINAL",
-                guardrail.reason,
-                ACCENT_CRIMSON if guardrail.triggered else ACCENT_EMERALD,
+        feed_items: list[ft.Control] = []
+        if not self.onboarding_completed:
+            feed_items.append(build_onboarding_card(self, pal))
+
+        if not messages:
+            starter_cards = [
+                ft.Container(
+                    padding=14,
+                    border_radius=12,
+                    bgcolor=pal.surface,
+                    border=ft.Border.all(1, pal.border),
+                    on_click=lambda _, item=sp: self.use_starter_prompt(item),
+                    content=ft.Column(
+                        spacing=4,
+                        tight=True,
+                        controls=[
+                            ft.Text(sp["tag"], size=10, weight=ft.FontWeight.W_700, color=pal.accent, font_family="monospace"),
+                            ft.Text(sp["title"], size=13.5, weight=ft.FontWeight.W_600, color=pal.text_primary),
+                            ft.Text(sp["prompt"], size=12, color=pal.text_secondary, max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
+                        ],
+                    ),
+                )
+                for sp in STARTER_PROMPTS
+            ]
+            feed_items.append(
+                ft.Container(
+                    padding=ft.Padding.symmetric(vertical=24),
+                    content=ft.Column(
+                        spacing=14,
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        controls=[
+                            ft.Icon(ft.Icons.BALANCE_ROUNDED, size=34, color=pal.accent),
+                            ft.Text(
+                                "Think clearly. Zero flattery.",
+                                size=22,
+                                weight=ft.FontWeight.W_700,
+                                color=pal.text_primary,
+                                text_align=ft.TextAlign.CENTER,
+                            ),
+                            ft.Text(
+                                "Ask anything in Standard mode, or switch to Adversary to stress-test assumptions and catch contradictions.",
+                                size=13,
+                                color=pal.text_secondary,
+                                text_align=ft.TextAlign.CENTER,
+                            ),
+                            ft.Column(spacing=10, controls=starter_cards),
+                        ],
+                    ),
+                )
+            )
+        else:
+            feed_items.extend(self._build_message_tile(m, pal) for m in messages)
+
+        return ft.ListView(
+            expand=True,
+            auto_scroll=bool(messages),
+            spacing=16,
+            padding=ft.Padding.symmetric(horizontal=18, vertical=14),
+            controls=feed_items,
+        )
+
+    def _build_composer_bar(self, pal: ThemePalette) -> ft.Container:
+        self.composer_input.color = pal.text_primary
+
+        banners: list[ft.Control] = []
+        if self.toast_banner_text:
+            banners.append(
+                ft.Container(
+                    padding=ft.Padding.symmetric(horizontal=12, vertical=5),
+                    border_radius=8,
+                    bgcolor=pal.elevated,
+                    content=ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        controls=[
+                            ft.Text(self.toast_banner_text, size=11.5, color=pal.accent, expand=True),
+                            ft.IconButton(
+                                icon=ft.Icons.CLOSE_ROUNDED,
+                                icon_size=14,
+                                on_click=lambda _: self.show_toast(""),
+                            ),
+                        ],
+                    ),
+                )
+            )
+        if self.editing_branch_banner_text:
+            banners.append(
+                ft.Container(
+                    padding=ft.Padding.symmetric(horizontal=12, vertical=5),
+                    border_radius=8,
+                    bgcolor=pal.accent_soft,
+                    content=ft.Row(
+                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        controls=[
+                            ft.Text(self.editing_branch_banner_text, size=11.5, color=pal.accent),
+                            ft.TextButton(content="Cancel", on_click=lambda _: self.cancel_edit_branch()),
+                        ],
+                    ),
+                )
+            )
+        if self.staged_attachments:
+            chips = [
+                ft.Container(
+                    padding=ft.Padding.symmetric(horizontal=8, vertical=4),
+                    border_radius=8,
+                    bgcolor=pal.elevated,
+                    border=ft.Border.all(1, pal.border_strong),
+                    content=ft.Row(
+                        spacing=4,
+                        tight=True,
+                        controls=[
+                            ft.Text(a.file_name, size=11.5, color=pal.text_primary),
+                            ft.IconButton(
+                                icon=ft.Icons.CLOSE_ROUNDED,
+                                icon_size=13,
+                                on_click=lambda _, digest=a.sha256: self.remove_staged_attachment(digest),
+                            ),
+                        ],
+                    ),
+                )
+                for a in self.staged_attachments
+            ]
+            banners.append(ft.Row(spacing=6, wrap=True, controls=chips))
+
+        right_buttons: list[ft.Control] = [
+            ft.IconButton(
+                icon=ft.Icons.MIC_ROUNDED if self.dictation_active else ft.Icons.MIC_NONE_ROUNDED,
+                icon_size=20,
+                icon_color=pal.adversary if self.dictation_active else pal.text_secondary,
+                tooltip="Voice-to-text dictation",
+                on_click=lambda _: self.toggle_voice_dictation(),
             ),
         ]
-
-        kpi_cards: list[ft.Control] = []
-        for ring, label, big_val, sub, accent in kpi_specs:
-            card = _card_container(
-                ft.Row(
-                    controls=[
-                        ring,
-                        ft.Column(
-                            controls=[
-                                ft.Text(label, size=10, weight=ft.FontWeight.BOLD, color=accent),
-                                ft.Text(big_val, size=20, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
-                                ft.Text(sub, size=11, color=TEXT_MUTED),
-                            ],
-                            spacing=2,
-                            expand=True,
-                        ),
-                    ],
-                    spacing=12,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                ),
-                accent_left=accent,
-                padding=14,
-            )
-            card.col = {"xs": 12, "sm": 6, "xl": 3}
-            kpi_cards.append(card)
-
-        checkin_card = _card_container(
-            ft.Column(
-                controls=[
-                    ft.Text("Log / Update Today's Operational Telemetry", size=15, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
-                    ft.Row(
-                        controls=[
-                            self.log_energy_dropdown,
-                            self.log_focus_input,
-                            self.log_sleep_input,
-                            self.log_discomfort_switch,
-                        ],
-                        wrap=True,
-                        spacing=12,
-                    ),
-                    ft.Row(
-                        controls=[
-                            self.log_notes_input,
-                            ft.FilledButton(
-                                content="Save Daily Log",
-                                icon=ft.Icons.SAVE,
-                                bgcolor=ACCENT_EMERALD,
-                                color=BG_CANVAS,
-                                on_click=self.save_daily_telemetry,
-                            ),
-                        ],
-                        spacing=12,
-                    ),
-                ],
-                spacing=12,
-            )
-        )
-
-        series = rolling_focus_series(logs, window=7)[-7:]
-        vertical_chart = self._build_vertical_focus_chart(series)
-
-        flaw_palette = (ACCENT_CRIMSON, ACCENT_AMBER, ACCENT_VIOLET, ACCENT_CYAN, ACCENT_EMERALD)
-        flaw_rows: list[ft.Control] = []
-        for idx, item in enumerate(flaw_counts[:6]):
-            f_color = flaw_palette[idx % len(flaw_palette)]
-            flaw_rows.append(
-                ft.Container(
-                    content=ft.Column(
-                        controls=[
-                            ft.Row(
-                                controls=[
-                                    ft.Text(str(item["flaw"]).title(), size=13, weight=ft.FontWeight.W_600, color=TEXT_PRIMARY),
-                                    _badge(f"{item['count']}x  ({item['proportion'] * 100:.1f}%)", f_color),
-                                ],
-                                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                            ),
-                            ft.ProgressBar(
-                                value=float(item["proportion"]),
-                                color=f_color,
-                                bgcolor=BG_CANVAS,
-                                bar_height=8,
-                                border_radius=4,
-                            ),
-                        ],
-                        spacing=6,
-                    ),
-                    padding=ft.Padding.all(10),
-                    border_radius=8,
-                    bgcolor=BG_ELEVATED,
+        if self.live_ptt_enabled:
+            right_buttons.append(
+                ft.IconButton(
+                    icon=ft.Icons.GRAPHIC_EQ_ROUNDED,
+                    icon_size=19,
+                    icon_color=pal.emerald if self.live_ptt_recording else pal.text_secondary,
+                    tooltip="Push-to-talk live voice",
+                    on_click=lambda _: self.toggle_live_ptt_session(),
                 )
             )
-
-        chart_col_left = _card_container(
-            ft.Column(
-                controls=[
-                    ft.Row(
-                        controls=[
-                            ft.Icon(ft.Icons.TRENDING_UP, color=ACCENT_CYAN, size=18),
-                            ft.Text("7-Day Focus & Consistency Trajectory", size=15, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
-                        ],
-                        spacing=8,
-                    ),
-                    vertical_chart,
-                ],
-                spacing=12,
-            )
-        )
-        chart_col_left.col = {"xs": 12, "lg": 7}
-
-        chart_col_right = _card_container(
-            ft.Column(
-                controls=[
-                    ft.Row(
-                        controls=[
-                            ft.Icon(ft.Icons.ANALYTICS, color=ACCENT_AMBER, size=18),
-                            ft.Text("Recurring Cognitive Flaw Distribution", size=15, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
-                        ],
-                        spacing=8,
-                    ),
-                    *(flaw_rows or [ft.Text("No critiques logged yet.", size=12, color=TEXT_MUTED)]),
-                ],
-                spacing=10,
-            )
-        )
-        chart_col_right.col = {"xs": 12, "lg": 5}
-
-        return ft.ListView(
-            controls=[
-                _hero_banner(
-                    icon=ft.Icons.ANALYTICS,
-                    title="Daily Telemetry & Cognitive Flaw Analytics",
-                    subtitle="Energy-aware 0-100 consistency scoring (60% focus target scaling on low-energy days) and longitudinal bias tracking.",
-                    accent=ACCENT_EMERALD,
-                ),
-                ft.ResponsiveRow(controls=kpi_cards, spacing=12, run_spacing=12),
-                ft.ResponsiveRow(controls=[chart_col_left, chart_col_right], spacing=12, run_spacing=12),
-                checkin_card,
-            ],
-            spacing=16,
-            padding=ft.Padding.all(22),
-            expand=True,
-        )
-
-    # --- View 2: Trait Forge ---
-
-    def _build_trait_forge_view(self) -> ft.ListView:
-        habits = list_trait_habits(db_path=self.db_path)
-        total_count = max(len(habits), 1)
-        completed_count = sum(1 for h in habits if h["completed_today"])
-        completion_ratio = completed_count / total_count
-
-        habit_cards: list[ft.Control] = []
-        for habit in habits:
-            hid = int(habit["id"])
-            is_done = bool(habit["completed_today"])
-            accent = ACCENT_EMERALD if is_done else BORDER_SUBTLE
-            card = _card_container(
-                ft.Column(
-                    controls=[
-                        ft.Row(
-                            controls=[
-                                ft.Checkbox(
-                                    label=str(habit["title"]),
-                                    value=is_done,
-                                    active_color=ACCENT_EMERALD,
-                                    on_change=lambda e, target_id=hid: self.handle_habit_toggle(
-                                        target_id, bool(e.control.value)
-                                    ),
-                                ),
-                                ft.Row(
-                                    controls=[
-                                        _badge(str(habit["trait_category"]), ACCENT_CYAN),
-                                        _badge(
-                                            f"{habit['streak_days']}d streak",
-                                            ACCENT_EMERALD if is_done else ACCENT_AMBER,
-                                        ),
-                                    ],
-                                    spacing=6,
-                                ),
-                            ],
-                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                            wrap=True,
-                        ),
-                        ft.Text(f"Protocol: {habit['protocol']}", size=12, color=TEXT_PRIMARY),
-                        ft.Container(
-                            content=ft.Text(
-                                f"Anti-Sycophancy Self-Check: {habit['anti_sycophancy_cue']}",
-                                size=12,
-                                color=ACCENT_AMBER,
-                            ),
-                            padding=ft.Padding.all(10),
-                            border_radius=8,
-                            bgcolor=BG_ELEVATED,
-                        ),
-                    ],
-                    spacing=8,
-                ),
-                border_color=accent,
-                accent_left=ACCENT_EMERALD if is_done else ACCENT_CYAN,
-            )
-            card.col = {"xs": 12, "lg": 6}
-            habit_cards.append(card)
-
-        add_card = _card_container(
-            ft.Column(
-                controls=[
-                    ft.Text("Forge Custom High-Composure Protocol", size=15, weight=ft.FontWeight.BOLD, color=TEXT_PRIMARY),
-                    ft.Row(controls=[self.new_habit_title, self.new_habit_category], spacing=10),
-                    ft.Row(controls=[self.new_habit_protocol]),
-                    ft.Row(
-                        controls=[
-                            self.new_habit_cue,
-                            ft.FilledButton(
-                                content="Add Protocol",
-                                icon=ft.Icons.ADD,
-                                bgcolor=ACCENT_CYAN,
-                                color=BG_CANVAS,
-                                on_click=self.handle_add_habit,
-                            ),
-                        ],
-                        spacing=10,
-                    ),
-                ],
-                spacing=10,
+        right_buttons.append(
+            ft.IconButton(
+                icon=ft.Icons.STOP_CIRCLE_ROUNDED if self.is_streaming else ft.Icons.ARROW_UPWARD_ROUNDED,
+                icon_size=22,
+                icon_color=pal.adversary if self.is_streaming else "#FFFFFF",
+                bgcolor=pal.elevated if self.is_streaming else pal.accent,
+                tooltip="Stop generation" if self.is_streaming else "Send message",
+                on_click=lambda _: self.trigger_send_from_ui(),
             )
         )
 
-        return ft.ListView(
-            controls=[
-                _hero_banner(
-                    icon=ft.Icons.BOLT,
-                    title="Trait Forge — High-Composure Protocols",
-                    subtitle="Daily adversarial resilience & deep-execution habits. Checking off items updates today's Consistency Score live.",
-                    trailing=_radial_ring_gauge(
-                        completion_ratio,
-                        f"{completed_count}/{len(habits)}",
-                        ACCENT_EMERALD,
-                        size=58,
-                    ),
-                    accent=ACCENT_AMBER,
-                ),
-                ft.ResponsiveRow(controls=habit_cards, spacing=12, run_spacing=12),
-                add_card,
-            ],
-            spacing=16,
-            padding=ft.Padding.all(22),
-            expand=True,
-        )
-
-    # --- View 3: Tech Roadmap ---
-
-    def _build_roadmap_view(self) -> ft.ListView:
-        track_arg = None if self.roadmap_track_filter == "All" else self.roadmap_track_filter
-        nodes = list_roadmap_nodes(track=track_arg, db_path=self.db_path)
-        all_nodes = list_roadmap_nodes(db_path=self.db_path)
-        mastered_count = sum(1 for n in all_nodes if n["status"] == "mastered")
-        in_prog_count = sum(1 for n in all_nodes if n["status"] == "in_progress")
-        mastery_ratio = mastered_count / max(len(all_nodes), 1)
-
-        filter_row = _card_container(
-            ft.Column(
+        pill_box = ft.Container(
+            padding=ft.Padding.symmetric(horizontal=8, vertical=4),
+            border_radius=24,
+            bgcolor=pal.surface,
+            border=ft.Border.all(1, pal.border_strong),
+            content=ft.Row(
+                vertical_alignment=ft.CrossAxisAlignment.END,
+                spacing=4,
                 controls=[
-                    ft.Row(
-                        controls=[
-                            ft.Row(
-                                controls=[
-                                    ft.FilledButton(
-                                        content="All Tracks (12)",
-                                        on_click=lambda _: self.set_roadmap_filter("All"),
-                                    )
-                                    if self.roadmap_track_filter == "All"
-                                    else ft.OutlinedButton(
-                                        content="All Tracks (12)",
-                                        on_click=lambda _: self.set_roadmap_filter("All"),
-                                    ),
-                                    ft.FilledButton(
-                                        content="Systems (6)",
-                                        on_click=lambda _: self.set_roadmap_filter("Systems"),
-                                    )
-                                    if self.roadmap_track_filter == "Systems"
-                                    else ft.OutlinedButton(
-                                        content="Systems (6)",
-                                        on_click=lambda _: self.set_roadmap_filter("Systems"),
-                                    ),
-                                    ft.FilledButton(
-                                        content="AI/ML (6)",
-                                        on_click=lambda _: self.set_roadmap_filter("AI/ML"),
-                                    )
-                                    if self.roadmap_track_filter == "AI/ML"
-                                    else ft.OutlinedButton(
-                                        content="AI/ML (6)",
-                                        on_click=lambda _: self.set_roadmap_filter("AI/ML"),
-                                    ),
-                                ],
-                                wrap=True,
-                                spacing=8,
-                            ),
-                            ft.Row(
-                                controls=[
-                                    _badge(f"Mastered: {mastered_count}/12", ACCENT_EMERALD),
-                                    _badge(f"In Progress: {in_prog_count}/12", ACCENT_CYAN),
-                                ],
-                                spacing=8,
-                            ),
-                        ],
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                        wrap=True,
+                    ft.IconButton(
+                        icon=ft.Icons.ADD_CIRCLE_OUTLINE_ROUNDED,
+                        icon_size=21,
+                        icon_color=pal.text_secondary,
+                        tooltip="Attach image, PDF, or text file",
+                        on_click=lambda _: self.pick_attachments_from_ui(),
                     ),
-                    ft.ProgressBar(
-                        value=mastery_ratio,
-                        color=ACCENT_EMERALD,
-                        bgcolor=BG_ELEVATED,
-                        bar_height=8,
-                        border_radius=4,
-                    ),
+                    self.composer_input,
+                    *right_buttons,
                 ],
-                spacing=10,
             ),
-            padding=14,
         )
 
-        status_colors = {
-            "mastered": ACCENT_EMERALD,
-            "in_progress": ACCENT_CYAN,
-            "locked": TEXT_MUTED,
-        }
-        next_status_cycle = {
-            "locked": "in_progress",
-            "in_progress": "mastered",
-            "mastered": "locked",
-        }
-
-        node_cards: list[ft.Control] = []
-        for node in nodes:
-            nid = int(node["id"])
-            st = str(node["status"])
-            accent = status_colors.get(st, TEXT_MUTED)
-            nxt = next_status_cycle[st]
-            skill_pills = [
-                _badge(s.strip(), ACCENT_VIOLET, BG_CANVAS)
-                for s in str(node["essential_skills"]).split(";")
-                if s.strip()
-            ]
-
-            pros_box = ft.Container(
-                content=ft.Column(
-                    controls=[
-                        ft.Text("PROS / LEVERAGE", size=10, weight=ft.FontWeight.BOLD, color=ACCENT_EMERALD),
-                        ft.Text(str(node["pros"]), size=12, color=TEXT_PRIMARY),
-                    ],
-                    spacing=4,
-                ),
-                padding=ft.Padding.all(10),
-                border_radius=8,
-                bgcolor=BG_ELEVATED,
-                col={"xs": 12, "sm": 6},
-            )
-            cons_box = ft.Container(
-                content=ft.Column(
-                    controls=[
-                        ft.Text("CONS / FAILURE MODES", size=10, weight=ft.FontWeight.BOLD, color=ACCENT_AMBER),
-                        ft.Text(str(node["cons"]), size=12, color=TEXT_PRIMARY),
-                    ],
-                    spacing=4,
-                ),
-                padding=ft.Padding.all(10),
-                border_radius=8,
-                bgcolor=BG_ELEVATED,
-                col={"xs": 12, "sm": 6},
-            )
-
-            card = _card_container(
-                ft.Column(
-                    controls=[
-                        ft.Text(
-                            f"#{node['order_index']:02d}  {node['title']}",
-                            size=15,
-                            weight=ft.FontWeight.BOLD,
-                            color=TEXT_PRIMARY,
-                        ),
-                        ft.Row(
-                            controls=[
-                                _badge(str(node["track"]), ACCENT_CYAN),
-                                _badge(st.replace("_", " ").upper(), accent),
-                                ft.OutlinedButton(
-                                    content=f"Set {nxt.replace('_', ' ').title()}",
-                                    on_click=lambda _, target_id=nid, target_st=nxt: self.cycle_roadmap_status(
-                                        target_id, target_st
-                                    ),
-                                ),
-                            ],
-                            spacing=6,
-                            wrap=True,
-                        ),
-                        ft.ResponsiveRow(controls=[pros_box, cons_box], spacing=8, run_spacing=8),
-                        ft.Row(controls=skill_pills, wrap=True, spacing=6),
-                        ft.Container(
-                            content=ft.Row(
-                                controls=[
-                                    ft.Icon(ft.Icons.ROCKET_LAUNCH, color=ACCENT_CYAN, size=15),
-                                    ft.Text(
-                                        f"Proof-of-Work Artifact: {node['mastery_artifact']}",
-                                        size=12,
-                                        color=TEXT_MUTED,
-                                        expand=True,
-                                    ),
-                                ],
-                                spacing=8,
-                            ),
-                            padding=ft.Padding.all(10),
-                            border_radius=8,
-                            bgcolor=BG_CANVAS,
-                        ),
-                    ],
-                    spacing=10,
-                ),
-                border_color=accent if st == "mastered" else BORDER_SUBTLE,
-                accent_left=accent,
-            )
-            card.col = {"xs": 12, "xl": 6}
-            node_cards.append(card)
-
-        return ft.ListView(
-            controls=[
-                _hero_banner(
-                    icon=ft.Icons.ACCOUNT_TREE,
-                    title="Tech Roadmap — Systems & AI/ML Mastery",
-                    subtitle="12 first-principles engineering nodes with architectural tradeoffs, essential skills, and proof-of-work deliverables.",
-                    trailing=_radial_ring_gauge(mastery_ratio, f"{int(mastery_ratio * 100)}%", ACCENT_EMERALD, size=58),
-                    accent=ACCENT_VIOLET,
-                ),
-                filter_row,
-                ft.ResponsiveRow(controls=node_cards, spacing=12, run_spacing=12),
-            ],
-            spacing=16,
-            padding=ft.Padding.all(22),
-            expand=True,
-        )
-
-    def build_active_view(self) -> ft.ListView:
-        if self.selected_view_index == 0:
-            return self._build_critique_view()
-        if self.selected_view_index == 1:
-            return self._build_daily_stats_view()
-        if self.selected_view_index == 2:
-            return self._build_trait_forge_view()
-        return self._build_roadmap_view()
-
-    def build_navigation_rail(self) -> ft.NavigationRail:
-        """Desktop Linux NavigationRail."""
-        return ft.NavigationRail(
-            selected_index=self.selected_view_index,
-            label_type=ft.NavigationRailLabelType.ALL,
-            min_width=96,
-            min_extended_width=184,
-            bgcolor=BG_SURFACE,
-            indicator_color=BG_HERO_END,
-            on_change=self._on_nav_change,
-            destinations=[
-                ft.NavigationRailDestination(
-                    icon=ft.Icons.PSYCHOLOGY,
-                    selected_icon=ft.Icons.PSYCHOLOGY,
-                    label="Critique",
-                ),
-                ft.NavigationRailDestination(
-                    icon=ft.Icons.ANALYTICS,
-                    selected_icon=ft.Icons.ANALYTICS,
-                    label="Daily Stats",
-                ),
-                ft.NavigationRailDestination(
-                    icon=ft.Icons.BOLT,
-                    selected_icon=ft.Icons.BOLT,
-                    label="Trait Forge",
-                ),
-                ft.NavigationRailDestination(
-                    icon=ft.Icons.ACCOUNT_TREE,
-                    selected_icon=ft.Icons.ACCOUNT_TREE,
-                    label="Roadmap",
-                ),
-            ],
-        )
-
-    def build_navigation_bar(self) -> ft.NavigationBar:
-        """Android mobile NavigationBar."""
-        return ft.NavigationBar(
-            selected_index=self.selected_view_index,
-            bgcolor=BG_SURFACE,
-            indicator_color=BG_HERO_END,
-            on_change=self._on_nav_change,
-            destinations=[
-                ft.NavigationBarDestination(icon=ft.Icons.PSYCHOLOGY, label="Critique"),
-                ft.NavigationBarDestination(icon=ft.Icons.ANALYTICS, label="Daily Stats"),
-                ft.NavigationBarDestination(icon=ft.Icons.BOLT, label="Trait Forge"),
-                ft.NavigationBarDestination(icon=ft.Icons.ACCOUNT_TREE, label="Roadmap"),
-            ],
+        return ft.Container(
+            padding=ft.Padding.only(left=14, right=14, top=6, bottom=10),
+            bgcolor=pal.bg,
+            content=ft.Column(
+                spacing=6,
+                tight=True,
+                controls=[
+                    *banners,
+                    pill_box,
+                    ft.Row(
+                        alignment=ft.MainAxisAlignment.CENTER,
+                        controls=[
+                            ft.Text(
+                                "AI outputs can err · Epistemic reasoning tool, not medical/clinical diagnosis.",
+                                size=10.5,
+                                color=pal.text_muted,
+                            )
+                        ],
+                    ),
+                ],
+            ),
         )
 
     def render(self) -> None:
-        """Rebuild responsive shell switching NavigationRail (Linux) vs NavigationBar (Android)."""
-        top_bar = self._build_top_bar()
-        active_content = ft.Container(
-            content=self.build_active_view(),
-            expand=True,
-            bgcolor=BG_CANVAS,
+        """Render responsive SafeArea tree across Mobile (Android) and Desktop (Linux/Web)."""
+        pal = self._palette()
+        self.page.bgcolor = pal.bg
+        self.page.theme_mode = (
+            ft.ThemeMode.DARK if pal.is_dark else ft.ThemeMode.LIGHT
         )
+        mobile = is_mobile_layout(self.page)
 
-        if is_mobile_layout(self.page):
-            self.page.navigation_bar = self.build_navigation_bar()
-            body: ft.Control = active_content
+        # Secondary Epistemic Lab surface (NavigationRail on desktop, NavigationBar on mobile)
+        if self.epistemic_lab_open:
+            lab_view = self.build_active_view()
+            if mobile:
+                self.page.navigation_bar = self.build_navigation_bar()
+                root_body: ft.Control = lab_view
+            else:
+                self.page.navigation_bar = None
+                root_body = ft.Row(
+                    expand=True,
+                    spacing=0,
+                    controls=[
+                        self.build_navigation_rail(),
+                        ft.VerticalDivider(width=1, color=pal.border),
+                        lab_view,
+                    ],
+                )
+            self.page.controls.clear()
+            self.page.add(ft.SafeArea(expand=True, content=root_body))
+            self._safe_update()
+            return
+
+        # Default Conversation-First Surface: zero bottom NavigationBar clutter
+        self.page.navigation_bar = None
+
+        if self.active_overlay == "memory":
+            main_pane: ft.Control = build_memory_vault_panel(self, pal)
+        elif self.active_overlay == "settings":
+            main_pane = build_settings_and_billing_panel(self, pal)
         else:
-            self.page.navigation_bar = None
-            rail = self.build_navigation_rail()
-            body = ft.Row(
-                controls=[
-                    rail,
-                    ft.VerticalDivider(width=1, color=BORDER_SUBTLE),
-                    active_content,
-                ],
-                spacing=0,
-                vertical_alignment=ft.CrossAxisAlignment.STRETCH,
+            main_pane = ft.Column(
                 expand=True,
+                spacing=0,
+                controls=[
+                    self._build_top_bar(pal),
+                    self.build_chat_feed_view(pal),
+                    self._build_composer_bar(pal),
+                ],
             )
 
-        self.root_container.content = ft.Column(
-            controls=[top_bar, body],
-            spacing=0,
-            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
-            expand=True,
-        )
+        if self.drawer_open and mobile:
+            # Mobile slide-over drawer view with tap-to-close backdrop
+            body: ft.Control = ft.Row(
+                expand=True,
+                spacing=0,
+                controls=[
+                    build_thread_drawer_panel(self, pal, width=290),
+                    ft.Container(
+                        expand=True,
+                        bgcolor="#AA000000",
+                        alignment=ft.Alignment.CENTER,
+                        on_click=lambda _: self.toggle_drawer(),
+                        content=ft.Text("Tap to return to chat", size=12, color="#FFFFFF"),
+                    ),
+                ],
+            )
+        elif self.drawer_open and not mobile:
+            body = ft.Row(
+                expand=True,
+                spacing=0,
+                controls=[
+                    build_thread_drawer_panel(self, pal, width=280),
+                    ft.Container(expand=True, content=main_pane),
+                ],
+            )
+        else:
+            body = main_pane
+
+        self.page.controls.clear()
+        self.page.add(ft.SafeArea(expand=True, content=body))
         self._safe_update()
 
 
-def build_app(page: ft.Page, db_path: str | Path = DEFAULT_DB_PATH) -> DialecticOSApp:
-    """Instantiate and mount the DIALECTIC OS UI on a Flet Page."""
-    app = DialecticOSApp(page=page, db_path=db_path)
+def build_app(
+    page: ft.Page,
+    db_path: str | Path = DEFAULT_DB_PATH,
+    keystore: SecureKeyStore | None = None,
+    router: ProviderRouter | None = None,
+) -> DialecticOSApp:
+    """Instantiate and mount the Dialectic OS v2 conversational UI on a Flet Page."""
+    app = DialecticOSApp(page=page, db_path=db_path, keystore=keystore, router=router)
     app.mount()
     return app
 

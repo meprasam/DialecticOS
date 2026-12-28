@@ -1,21 +1,24 @@
 [project]
 name = "dialectic-os"
-version = "1.0.0"
-description = "Schema-constrained anti-sycophancy dialectic engine with energy-gated self-critique"
+version = "2.0.0"
+description = "Conversation-first anti-sycophancy AI assistant with local-first memory and multi-provider routing"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [
     { name = "DIALECTIC OS Contributors" }
 ]
 dependencies = [
-    "flet>=0.28.3",
+    "flet>=1.2.1",
     "pydantic>=2.10,<3.0",
+    "httpx>=0.28.0",
 ]
 
 [dependency-groups]
 dev = [
     "flet-cli>=1.2.1",
     "flet-desktop>=1.2.1",
+    "flet-web>=1.2.1",
+    "fastapi>=0.115.0",
     "pytest>=8.0",
 ]
 
@@ -25,10 +28,10 @@ pythonpath = ["."]
 
 [tool.flet]
 org = "org.dialecticos"
-product = "DIALECTIC OS"
+product = "Dialectic"
 company = "DIALECTIC OS Lab"
 copyright = "Copyright (C) 2026 DIALECTIC OS Contributors"
-build_number = 1
+build_number = 2
 desktop_flavor = "light"
 
 [tool.flet.app]
@@ -42,9 +45,16 @@ exclude = [
     "tests",
     "paper",
     "eval",
+    "proxy",
     "upload",
+    "exports",
+    "dialectic_attachments",
     "*.db",
+    "*.db-wal",
+    "*.db-shm",
     "*.zip",
+    "*.jks",
+    ".env",
 ]
 
 [tool.flet.splash]
@@ -55,12 +65,35 @@ ios = true
 web = true
 
 [tool.flet.android]
+# Built on Flutter 3.50+ (compileSdkVersion = 36, targetSdkVersion = 36, minSdkVersion = 24)
+# Modern native packaging (legacy_packaging = false) ships uncompressed 16 KB page-aligned .so binaries.
 adaptive_icon_background = "#0B0E14"
 split_per_abi = false
+legacy_packaging = false
+proguard_default_rules = true
+proguard_rules = [
+    "-keep class com.flet.serious_python_android.** { *; }",
+    "-keep class androidx.security.crypto.** { *; }",
+    "-keep class com.android.billingclient.** { *; }",
+]
+
+[tool.flet.android.manifest_application]
+# Prevent unencrypted cloud backups of local SQLite conversations and enforce HTTPS by default.
+allowBackup = "false"
+usesCleartextTraffic = "false"
 
 [tool.flet.android.permission]
 "android.permission.INTERNET" = true
 "android.permission.ACCESS_NETWORK_STATE" = true
+"android.permission.RECORD_AUDIO" = true
+# Actively strip broad media/storage & location scopes (tools:node="remove") for Play Store compliance:
+"android.permission.READ_MEDIA_IMAGES" = false
+"android.permission.READ_MEDIA_VIDEO" = false
+"android.permission.READ_MEDIA_AUDIO" = false
+"android.permission.READ_EXTERNAL_STORAGE" = false
+"android.permission.WRITE_EXTERNAL_STORAGE" = false
+"android.permission.ACCESS_FINE_LOCATION" = false
+"android.permission.ACCESS_COARSE_LOCATION" = false
 
 [tool.flet.linux]
 categories = ["Development", "Education", "Science", "Utility"]

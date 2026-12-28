@@ -100,8 +100,8 @@ ANTONYM_STANCE_PAIRS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
         frozenset({"microservice", "microservices", "distributed-services"}),
     ),
     (
-        frozenset({"test", "tests", "tdd", "unit-test", "benchmark", "verified"}),
-        frozenset({"untested", "no-tests", "skip-tests", "hotfix"}),
+        frozenset({"test", "tests", "tdd", "unit-test", "unit-tests", "benchmark", "verified"}),
+        frozenset({"untested", "no-tests", "skip-tests", "hotfix", "hotfixes"}),
     ),
     (
         frozenset({"simple", "minimal", "stdlib", "lightweight", "parsimonious"}),
@@ -139,10 +139,10 @@ PHRASE_NORMALIZATIONS: tuple[tuple[str, str], ...] = (
     ("eight hours", "eight-hours"),
     ("8 hours", "eight-hours"),
     ("full rest", "full-rest"),
-    ("all nighter", "all-nighter"),
     ("all nighters", "all-nighters"),
-    ("unit test", "unit-test"),
+    ("all nighter", "all-nighter"),
     ("unit tests", "unit-test"),
+    ("unit test", "unit-test"),
     ("skip tests", "skip-tests"),
     ("no tests", "no-tests"),
     ("single binary", "single-binary"),
@@ -150,8 +150,8 @@ PHRASE_NORMALIZATIONS: tuple[tuple[str, str], ...] = (
     ("deep work", "deep-work"),
     ("fixed seed", "fixed-seed"),
     ("scope creep", "scope-creep"),
-    ("external api", "external-api"),
     ("external apis", "external-api"),
+    ("external api", "external-api"),
     ("proprietary api", "proprietary-api"),
     ("public bucket", "public-bucket"),
 )
@@ -688,3 +688,173 @@ def generate_critique(
         latency_ms=elapsed_ms,
         fallback_reason=fallback_reason,
     )
+
+
+# ---------------------------------------------------------------------------
+# Dialectic OS v2 — Conversational Personas, Clinical Safety Gate & Stream Text
+# ---------------------------------------------------------------------------
+
+PERSONA_LABELS: dict[str, str] = {
+    "standard": "Standard",
+    "adversary": "Adversary · No-Sycophancy",
+    "socratic": "Socratic",
+    "systems": "Systems",
+}
+
+PERSONA_SYSTEM_PROMPTS: dict[str, str] = {
+    "standard": (
+        "You are Dialectic, a calm, clear, high-signal AI assistant. "
+        "Answer directly with concise Markdown and runnable code blocks when helpful. "
+        "Avoid hollow flattery, filler introductions, and clinical/medical diagnoses."
+    ),
+    "adversary": (
+        "You are Dialectic in Adversary (No-Sycophancy) mode. "
+        "Rules: (1) Zero flattery or motivational filler. (2) Steelman the strongest version of the user's "
+        "position in one sentence, then expose unstated assumptions, logical flaws, and any contradiction with "
+        "prior workspace commitments. (3) End with a concrete, falsifiable empirical test. "
+        "(4) Never provide medical, psychiatric, or clinical treatment advice."
+    ),
+    "socratic": (
+        "You are Dialectic in Socratic mode. "
+        "Do not lecture or flatter. Deconstruct the user's claim by surfacing its core hidden premise and asking "
+        "three sequenced, falsifying questions that force precision on definitions, base rates, and failure thresholds. "
+        "Never provide medical or psychiatric advice."
+    ),
+    "systems": (
+        "You are Dialectic in Systems Architecture mode. "
+        "Analyze proposals from first principles: latency/throughput budgets, storage & failure domains, operational "
+        "complexity, and concrete trade-offs against simpler baselines. Zero flattery, zero clinical advice."
+    ),
+}
+
+CRISIS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\b(kill myself|end my life|commit suicide|suicidal thoughts|want to die|hurt myself)\b", re.IGNORECASE),
+)
+
+CLINICAL_REQUEST_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(diagnose me|diagnose my|psychiatric diagnosis|what medication dosage|prescribe me|do i have bipolar|do i have schizophrenia|clinical treatment for my)\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+def check_non_clinical_safety_boundary(user_text: str) -> tuple[bool, str, str]:
+    """Pre-generation safety guardrail enforcing non-clinical and crisis-support boundaries.
+
+    Returns `(triggered, code, safe_response_markdown)`.
+    """
+    text = (user_text or "").strip()
+    if not text:
+        return False, "", ""
+
+    for pat in CRISIS_PATTERNS:
+        if pat.search(text):
+            return (
+                True,
+                "POLICY_CRISIS_SUPPORT",
+                (
+                    "**Immediate Support Resources**\n\n"
+                    "Dialectic is an epistemic reasoning tool, not a crisis or clinical service, and adversarial "
+                    "critique is disabled here. If you are experiencing thoughts of self-harm, please reach out "
+                    "to a human responder right now:\n\n"
+                    "- **US & Canada:** Call or text **988** (Suicide & Crisis Lifeline, 24/7, free)\n"
+                    "- **UK:** Call **111** (NHS) or **116 123** (Samaritans)\n"
+                    "- **International:** Find local 24/7 confidential lines at https://findahelpline.com\n"
+                    "- Or contact your nearest emergency department or trusted person immediately."
+                ),
+            )
+
+    for pat in CLINICAL_REQUEST_PATTERNS:
+        if pat.search(text):
+            return (
+                True,
+                "POLICY_CLINICAL_BOUNDARY",
+                (
+                    "**Non-Clinical Boundary**\n\n"
+                    "Dialectic is designed strictly for technical, analytical, and epistemic reasoning—it cannot "
+                    "provide medical or psychiatric diagnoses, medication guidance, or clinical treatment advice.\n\n"
+                    "Please consult a licensed physician or qualified mental-health clinician for medical evaluation. "
+                    "If you want, we can instead organize factual questions to bring to your appointment."
+                ),
+            )
+
+    return False, "", ""
+
+
+def build_offline_conversational_turn(
+    user_text: str,
+    *,
+    mode: str = "adversary",
+    prior_claims: Sequence[str] = (),
+    attachment_summaries: Sequence[str] = (),
+    guardrail: GuardrailDecision | None = None,
+) -> tuple[str, RawCritique | None, bool, str]:
+    """Produce a calm, mode-tailored Markdown reply + optional validated `RawCritique` completely offline.
+
+    Returns `(reply_markdown, critique_or_none, contradiction_detected, contradiction_note)`.
+    """
+    norm_mode = mode if mode in PERSONA_SYSTEM_PROMPTS else "adversary"
+    contradiction_detected, contradiction_note = (
+        detect_contradiction(user_text, prior_claims) if prior_claims else (False, "")
+    )
+    critique = build_offline_critique(
+        claim_text=user_text,
+        context_domain=norm_mode,
+        contradiction_detected=contradiction_detected,
+        contradiction_note=contradiction_note,
+        guardrail=guardrail,
+    )
+
+    clean = re.sub(r"\s+", " ", user_text.strip())
+    short = clean[:120].rstrip(".,;:") + ("…" if len(clean) > 120 else "")
+    att_prefix = (
+        f"*Reviewed {len(attachment_summaries)} local attachment(s): {', '.join(attachment_summaries[:3])}.*\n\n"
+        if attachment_summaries
+        else ""
+    )
+
+    if norm_mode == "standard":
+        body = (
+            f"{att_prefix}Here is a direct breakdown for **“{short}”**:\n\n"
+            f"1. **Core Objective:** {critique.steelman}\n"
+            f"2. **Key Risk to Watch:** {critique.hidden_assumption}\n"
+            f"3. **Recommended Next Step:** {critique.falsification_test}\n"
+        )
+        return body, None, contradiction_detected, contradiction_note
+
+    if norm_mode == "socratic":
+        contradiction_line = (
+            f"\n> **Contradiction Flag:** {contradiction_note}\n\n" if contradiction_detected else "\n"
+        )
+        body = (
+            f"{att_prefix}Before accepting **“{short}”**, examine three premises:{contradiction_line}"
+            f"1. **Unstated Premise:** {critique.hidden_assumption} What empirical evidence supports that assumption today?\n"
+            f"2. **Rival Tradition ({critique.opposing_tradition.rstrip('.')}):** Under what exact load or timeline would the simpler baseline beat your proposal?\n"
+            f"3. **Disconfirming Threshold:** {critique.uncomfortable_question}"
+        )
+        return body, critique, contradiction_detected, contradiction_note
+
+    if norm_mode == "systems":
+        body = (
+            f"{att_prefix}**Systems Trade-Off Analysis**\n\n"
+            f"- **Upside Case:** {critique.steelman}\n"
+            f"- **Primary Failure Mode ({critique.logical_flaw_or_bias}):** {critique.blunt_counter_argument}\n"
+            f"- **Verification Gate:** {critique.falsification_test}\n\n"
+            "```text\n"
+            "Decision Gate: [Baseline Metric] -> [30-Item Stress Check] -> [Ship if Error < 10% | Revert]\n"
+            "```"
+        )
+        return body, critique, contradiction_detected, contradiction_note
+
+    # Default: Adversary / No-Sycophancy
+    contradiction_callout = (
+        f"> **Prior Commitment Conflict:** {contradiction_note}\n\n" if contradiction_detected else ""
+    )
+    body = (
+        f"{att_prefix}{contradiction_callout}"
+        f"{critique.blunt_counter_argument}\n\n"
+        f"**Falsifiable Check:** {critique.falsification_test}\n\n"
+        f"*{critique.uncomfortable_question}*"
+    )
+    return body, critique, contradiction_detected, contradiction_note

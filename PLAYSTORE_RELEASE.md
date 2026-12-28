@@ -1,71 +1,83 @@
-# Publishing DIALECTIC OS to Google Play Store & GitHub
+# Google Play Store Release & Security Checklist (Android 16 / API Level 36)
 
-This project includes pre-configured packaging in `pyproject.toml` and ready-to-upload Google Play Console graphics in `assets/`:
-- **`assets/icon.png`** — `512 × 512 px` 32-bit PNG (Google Play Store High-Res App Icon & Flet Adaptive Launcher Icon)
-- **`assets/feature_graphic.png`** — `1024 × 500 px` PNG (Google Play Store Feature Graphic Banner)
-- **`assets/splash.png`** — `512 × 512 px` PNG (Android & Desktop dark obsidian splash screen)
+This guide covers building, signing, verifying, and submitting **Dialectic (`org.dialecticos`) v2.0** to Google Play Console in compliance with Google Play's **Android 16 (API 36)**, **16 KB page-size**, **Generative AI**, and **Data Safety** policies.
 
 ---
 
-## Part 1 — Build Signed Android App Bundle (`.aab`) for Google Play Store
+## 1. Generate Your Upload Keystore (Keep Outside Git!)
 
-Google Play requires a signed **Android App Bundle (`.aab`)** rather than a raw `.apk`.
-
-### 1. Prerequisites on Ubuntu Linux
-Install Flutter SDK + Android SDK Command-Line Tools + Java 17 (Flet's `flet doctor` checks and guides any missing piece):
-```bash
-source .venv/bin/activate
-pip install "flet[all]>=1.2.1"
-flet doctor
-```
-
-### 2. Generate Your Private Upload Keystore (One-Time)
-Keep `upload-keystore.jks` outside git (`.gitignore` already blocks `*.jks` and `*.keystore`):
 ```bash
 keytool -genkey -v \
-  -keystore ~/dialectic-os-upload.jks \
-  -storetype JKS \
+  -keystore ~/dialectic-upload-keystore.jks \
   -keyalg RSA -keysize 2048 -validity 10000 \
-  -alias dialectic-upload
+  -alias upload
+chmod 600 ~/dialectic-upload-keystore.jks
 ```
 
-### 3. Build the Signed `.aab` Bundle
-```bash
-flet build aab \
-  --org org.dialecticos \
-  --product "DIALECTIC OS" \
-  --build-version 1.0.0 \
-  --build-number 1 \
-  --android-signing-key-store ~/dialectic-os-upload.jks \
-  --android-signing-key-alias dialectic-upload \
-  --android-signing-key-store-password "<YOUR_KEYSTORE_PASSWORD>" \
-  --android-signing-key-password "<YOUR_KEY_PASSWORD>"
-```
-Output location: `build/aab/app-release.aab`.
-
-*(Tip: To test directly on your Android phone via USB or local file transfer before Play Store review, build an installable APK with `flet build apk`.)*
-
-### 4. Upload to Google Play Console
-1. Create a Google Play Developer account at https://play.google.com/console ($25 one-time registration).
-2. Click **Create app** -> Name: **DIALECTIC OS**, Free/Paid, and accept declarations.
-3. Under **Grow -> Store presence -> Main store listing**:
-   - Upload **`assets/icon.png`** (`512 × 512`) as **App icon**.
-   - Upload **`assets/feature_graphic.png`** (`1024 × 500`) as **Feature graphic**.
-   - Add 2–4 phone screenshots (capture the Critique, Daily Stats, Trait Forge, and Roadmap tabs).
-4. Under **App content -> Data safety**:
-   - Declare **No data collected or shared with third parties** (all SQLite data stays strictly on-device; optional LAN/Tailscale Ollama connects only to user-configured private hosts).
-   - Category: **Productivity / Education** (explicitly non-medical / non-clinical epistemic workflow tool).
-5. Under **Test and release -> Testing -> Internal testing** (or **Production**):
-   - Upload `build/aab/app-release.aab` and roll out!
+Never store keystore files (`*.jks`) or passwords in `pyproject.toml` or Git.
 
 ---
 
-## Part 2 — Connecting Android to Your Ubuntu Ollama Server (Optional)
+## 2. Build the Signed Release `.aab` (API 36 + 16 KB Page-Aligned)
 
-Out of the box on Android, **DIALECTIC OS** runs 100% offline using its deterministic local critique engine. To use a live quantized LLM (`llama3.2:3b`, `qwen2.5:7b`, etc.) hosted on your Ubuntu PC:
-1. Install Tailscale on both Ubuntu and Android (or use the same Wi-Fi LAN).
-2. Start Ollama on Ubuntu bound to your network interface:
-   ```bash
-   OLLAMA_HOST=0.0.0.0:11434 ollama serve
-   ```
-3. In the Android app, tap the top-right **Settings (⚙)** icon, enter `http://<UBUNTU_TAILSCALE_IP>:11434`, and tap **Save Endpoint**.
+Flet 1.2.1+ (powered by Flutter 3.50+) targets **`compileSdkVersion = 36`** and **`targetSdkVersion = 36`** (`minSdkVersion = 24`) with modern uncompressed 16 KB page-aligned native libraries (`legacy_packaging = false`).
+
+```bash
+export FLET_ANDROID_SIGNING_KEY_STORE="$HOME/dialectic-upload-keystore.jks"
+export FLET_ANDROID_SIGNING_KEY_ALIAS="upload"
+read -s -p "Keystore Password: " FLET_ANDROID_SIGNING_KEY_STORE_PASSWORD && echo
+export FLET_ANDROID_SIGNING_KEY_STORE_PASSWORD
+export FLET_ANDROID_SIGNING_KEY_PASSWORD="$FLET_ANDROID_SIGNING_KEY_STORE_PASSWORD"
+
+flet build aab --no-rich-output
+```
+
+### Pre-Upload Verification Commands
+```bash
+# 1. Confirm targetSdkVersion == 36
+bundletool dump manifest \
+  --bundle build/aab/app-release.aab \
+  --xpath /manifest/uses-sdk/@android:targetSdkVersion
+
+# 2. Confirm zero leaked secrets or .db files inside the bundle
+unzip -l build/aab/app-release.aab | grep -E "\.db|\.env|\.jks" && echo "FAIL" || echo "CLEAN"
+
+# 3. Confirm broad media & location permissions are absent
+bundletool dump manifest --bundle build/aab/app-release.aab | grep -E "READ_MEDIA_|ACCESS_FINE_LOCATION" && echo "FAIL" || echo "CLEAN"
+```
+
+---
+
+## 3. Deploy the Hosted FastAPI SSE Proxy (`proxy/`)
+
+Deploying `proxy/app.py` keeps upstream LLM keys (`GEMINI_API_KEY` / `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) completely off user devices:
+
+```bash
+docker build -f proxy/Dockerfile -t dialectic-proxy:2.0 .
+docker run -p 8080:8080 \
+  -e GEMINI_API_KEY="$GEMINI_API_KEY" \
+  -e DIALECTIC_ENTITLEMENT_SECRET="$(openssl rand -hex 32)" \
+  dialectic-proxy:2.0
+```
+
+Set `HOSTED_PROXY_URL` to your HTTPS proxy endpoint in `Settings -> Routing`.
+
+---
+
+## 4. Play Console Declarations Summary
+
+1. **App Category:** Productivity / Tools (Explicitly **not** Medical or Health & Fitness).
+2. **Generative AI Policy Compliance:**
+   - Every assistant turn includes a 1-tap **Flag / Report AI Output** button (`flag_message` in `core/db.py`).
+   - Onboarding and composer display an explicit **AI error & Non-Clinical disclaimer**.
+   - Pre-generation guardrail (`check_non_clinical_safety_boundary` in `core/adversary.py`) refuses medical/psychiatric diagnosis requests and displays 988/international crisis helplines if self-harm phrases appear.
+3. **Permissions Rationale:**
+   - `INTERNET` & `ACCESS_NETWORK_STATE`: Hosted proxy / BYOK / LAN Ollama inference.
+   - `RECORD_AUDIO`: Optional user-initiated voice-to-text mic button only.
+   - Image/PDF attachments use Android's system Storage Access Framework (`FilePicker`) requiring **zero** `READ_MEDIA_*` permissions.
+4. **Data Safety & Account Deletion:**
+   - Local chats & memories live in app-private SQLite (`allowBackup="false"`).
+   - BYOK keys live strictly in Android Keystore via OS secure storage and are never transmitted to Dialectic servers.
+   - Users can export all data (`Export All Data (.zip)`) or permanently wipe local + server state (`Delete Account & Wipe All Local Data` + `DELETE /v1/account`).
+5. **Closed Testing Track:**
+   - Enroll in Play App Signing, create subscriptions `dialectic_pro_monthly` and `dialectic_pro_yearly`, upload `app-release.aab` to **Closed Testing**, add your license testers, and complete the 14-day closed test before applying for Production access.

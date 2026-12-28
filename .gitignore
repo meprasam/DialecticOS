@@ -1,38 +1,39 @@
-# Virtual environment
+# Virtual environments & Python caches
 .venv/
-
-# Local SQLite databases
-*.db
-*.db-journal
-*.db-wal
-*.db-shm
-
-# Python bytecode & caches
+venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# Environment & Android signing secrets (NEVER commit keystores)
+# Local SQLite databases, WAL journals, user exports & staged attachments (PRIVACY)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+exports/
+dialectic_attachments/
+
+# Secrets & Android signing keystores (NEVER COMMIT)
 .env
 .env.*
 *.jks
 *.keystore
 key.properties
+service-account*.json
 
-# Flet / Flutter build outputs & local zip bundles
+# Build outputs & generated eval artifacts
 build/
 dist/
+*.aab
+*.apk
 *.zip
+eval/results.csv
+eval/results.json
 
-# Evaluation output artifacts
-eval/results.*
-
-# LaTeX build intermediates
+# LaTeX build artifacts
 paper/*.aux
-paper/*.bbl
-paper/*.blg
-paper/*.fdb_latexmk
-paper/*.fls
 paper/*.log
 paper/*.out
-paper/*.synctex.gz
+paper/*.pdf
+paper/*.toc
