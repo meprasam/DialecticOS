@@ -46,6 +46,8 @@ exclude = [
     "paper",
     "eval",
     "proxy",
+    "scripts",
+    "docs",
     "upload",
     "exports",
     "dialectic_attachments",

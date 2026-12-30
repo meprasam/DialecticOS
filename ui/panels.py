@@ -155,13 +155,21 @@ def build_thread_drawer_panel(app: Any, palette: ThemePalette, *, width: float =
                         expand=True,
                         tight=True,
                         controls=[
-                            ft.Text(
-                                ("★ " if is_pin else "") + str(chat.get("title") or "New Dialectic"),
-                                size=13,
-                                max_lines=1,
-                                overflow=ft.TextOverflow.ELLIPSIS,
-                                weight=ft.FontWeight.W_600 if is_active else ft.FontWeight.W_400,
-                                color=palette.text_primary,
+                            ft.Row(
+                                spacing=4,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                controls=[
+                                    *( [ft.Icon(ft.Icons.PUSH_PIN_ROUNDED, size=12, color=palette.accent)] if is_pin else [] ),
+                                    ft.Text(
+                                        str(chat.get("title") or "New Dialectic"),
+                                        size=13,
+                                        expand=True,
+                                        max_lines=1,
+                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                        weight=ft.FontWeight.W_600 if is_active else ft.FontWeight.W_400,
+                                        color=palette.text_primary,
+                                    ),
+                                ],
                             ),
                             ft.Text(
                                 subtitle,
@@ -340,7 +348,7 @@ def build_memory_vault_panel(app: Any, palette: ThemePalette) -> ft.ListView:
                                             content=ft.Text(kind, size=10, font_family="monospace", color=palette.accent),
                                         ),
                                         ft.Text(
-                                            "★ Pinned" if pinned else f"Polarity: {mem.get('stance_polarity', 'neutral')}",
+                                            "Pinned" if pinned else f"Polarity: {mem.get('stance_polarity', 'neutral')}",
                                             size=11,
                                             color=palette.text_muted,
                                         ),

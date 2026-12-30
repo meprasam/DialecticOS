@@ -933,7 +933,7 @@ class DialecticOSApp:
 
         final_text = "".join(buffer_chunks).strip()
         if err_info and not final_text:
-            final_text = f"⚠️ **{err_info.get('code', 'ERROR')}:** {err_info.get('message', 'Request failed.')}"
+            final_text = f"**Error ({err_info.get('code', 'ERROR')}):** {err_info.get('message', 'Request failed.')}"
             final_status = "error"
         elif finish_reason == "cancelled":
             final_status = "stopped"
@@ -1365,10 +1365,21 @@ class DialecticOSApp:
                     padding=ft.Padding.symmetric(horizontal=8, vertical=4),
                     border_radius=8,
                     bgcolor=pal.elevated,
-                    content=ft.Text(
-                        f"{'🖼' if a['kind'] == 'image' else '📄'} {a['file_name']}",
-                        size=11.5,
-                        color=pal.text_secondary,
+                    content=ft.Row(
+                        spacing=5,
+                        tight=True,
+                        controls=[
+                            ft.Icon(
+                                ft.Icons.IMAGE_OUTLINED if a["kind"] == "image" else ft.Icons.DESCRIPTION_OUTLINED,
+                                size=13,
+                                color=pal.accent,
+                            ),
+                            ft.Text(
+                                str(a["file_name"]),
+                                size=11.5,
+                                color=pal.text_secondary,
+                            ),
+                        ],
                     ),
                 )
                 for a in (msg.get("attachments") or [])
@@ -1423,11 +1434,18 @@ class DialecticOSApp:
                 border_radius=10,
                 bgcolor=pal.surface,
                 border=ft.Border.all(1, pal.border),
-                content=ft.Text(
-                    "⚑ Response hidden after user report.",
-                    size=12,
-                    italic=True,
-                    color=pal.text_muted,
+                content=ft.Row(
+                    spacing=6,
+                    tight=True,
+                    controls=[
+                        ft.Icon(ft.Icons.FLAG_OUTLINED, size=14, color=pal.text_muted),
+                        ft.Text(
+                            "Response hidden after user report.",
+                            size=12,
+                            italic=True,
+                            color=pal.text_muted,
+                        ),
+                    ],
                 ),
             )
 

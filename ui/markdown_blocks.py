@@ -47,9 +47,9 @@ def render_rich_message_body(
     is_streaming: bool = False,
 ) -> ft.Column:
     """Render assistant Markdown prose interleaved with 1-tap copyable code cards."""
-    display_text = (markdown_text or "") + (" ▍" if is_streaming else "")
+    display_text = (markdown_text or "") + (" |" if is_streaming else "")
     if not display_text.strip():
-        display_text = "▍" if is_streaming else "*(empty response)*"
+        display_text = "|" if is_streaming else "*(empty response)*"
 
     controls: list[ft.Control] = []
     for kind, lang, content in split_markdown_and_code_blocks(display_text):
@@ -150,11 +150,18 @@ def build_collapsible_audit_drawer(
                 padding=ft.Padding.symmetric(horizontal=7, vertical=2),
                 border_radius=6,
                 bgcolor="#3B1D0A" if palette.is_dark else "#FEF3C7",
-                content=ft.Text(
-                    "⚡ Contradiction",
-                    size=11,
-                    weight=ft.FontWeight.W_600,
-                    color=palette.amber,
+                content=ft.Row(
+                    spacing=3,
+                    tight=True,
+                    controls=[
+                        ft.Icon(ft.Icons.BOLT_ROUNDED, size=13, color=palette.amber),
+                        ft.Text(
+                            "Contradiction",
+                            size=11,
+                            weight=ft.FontWeight.W_600,
+                            color=palette.amber,
+                        ),
+                    ],
                 ),
             )
         )

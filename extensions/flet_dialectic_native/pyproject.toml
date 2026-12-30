@@ -1,0 +1,13 @@
+[project]
+name = "flet-dialectic-native"
+version = "2.0.0"
+description = "Flet 1.2+ native service extension for Google Play Billing Library v8.0+ and OS Speech-to-Text"
+requires-python = ">=3.10"
+dependencies = ["flet>=1.2.1"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
